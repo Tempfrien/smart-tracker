@@ -1,0 +1,4 @@
+bleak>=0.22
+cryptography>=42
+qrcode[pil]>=7.4
+pillow>=10

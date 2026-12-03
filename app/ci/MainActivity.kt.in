@@ -1,0 +1,64 @@
+// โค้ด Android เพิ่มเติม: ให้โทรศัพท์ส่งสัญญาณเรียกสติ๊กเกอร์ในโหมดล่องหน
+// ci/patch_android.py จะคัดลอกไฟล์นี้ไปแทน MainActivity.kt ที่ flutter create สร้าง (พร้อมใส่ package ให้)
+
+import android.Manifest
+import android.bluetooth.BluetoothManager
+import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertiseSettings
+import android.content.pm.PackageManager
+import android.os.Build
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+
+class MainActivity : FlutterActivity() {
+    private var callback: AdvertiseCallback? = null
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "smart_tracker/advertise")
+            .setMethodCallHandler { call, result ->
+                if (Build.VERSION.SDK_INT >= 31 &&
+                    checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_ADVERTISE), 7)
+                    result.error("PERMISSION", "กดอนุญาตแล้วลองกดอีกครั้ง", null)
+                    return@setMethodCallHandler
+                }
+                val manager = getSystemService(BLUETOOTH_SERVICE) as BluetoothManager
+                val advertiser = manager.adapter?.bluetoothLeAdvertiser
+                if (advertiser == null) {
+                    result.error("UNAVAILABLE", "โทรศัพท์นี้ส่งสัญญาณ BLE ไม่ได้ หรือปิด Bluetooth อยู่", null)
+                    return@setMethodCallHandler
+                }
+                try {
+                    when (call.method) {
+                        "start" -> {
+                            val company = call.argument<Int>("company") ?: 0xFFFF
+                            val data = call.argument<ByteArray>("data") ?: ByteArray(0)
+                            callback?.let { advertiser.stopAdvertising(it) }
+                            val cb = object : AdvertiseCallback() {}
+                            callback = cb
+                            val settings = AdvertiseSettings.Builder()
+                                .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+                                .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
+                                .setConnectable(false)
+                                .build()
+                            val ad = AdvertiseData.Builder().addManufacturerData(company, data).build()
+                            advertiser.startAdvertising(settings, ad, cb)
+                            result.success(null)
+                        }
+                        "stop" -> {
+                            callback?.let { advertiser.stopAdvertising(it) }
+                            callback = null
+                            result.success(null)
+                        }
+                        else -> result.notImplemented()
+                    }
+                } catch (e: SecurityException) {
+                    result.error("PERMISSION", e.message, null)
+                }
+            }
+    }
+}

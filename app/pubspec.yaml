@@ -1,0 +1,19 @@
+name: smart_tracker
+description: Smart Tracker Tag prototype app
+publish_to: "none"
+version: 0.2.0+2
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_blue_plus: ">=1.32.0 <1.35.0"  # สแกน BLE + เชื่อมต่อ
+  mobile_scanner: ^5.2.3                  # สแกน QR
+  pointycastle: ^3.9.1                    # AES-128
+  qr_flutter: ^4.1.0                      # แสดง QR เชิญ Member/Operator
+  shared_preferences: ^2.3.2
+
+flutter:
+  uses-material-design: true
