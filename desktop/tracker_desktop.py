@@ -280,7 +280,11 @@ class Tracker:
             if s is None:
                 self.seen[t.id] = {"device": device, "rssi": float(rssi), "at": time.time()}
             else:
-                s.update(device=device, rssi=s["rssi"] * 0.8 + rssi * 0.2, at=time.time())
+                win = s.setdefault("recent", [])
+                win.append(rssi)
+                del win[:-15]
+                med = sorted(win)[len(win) // 2]   # มัธยฐาน: ตัดค่ากระโดด
+                s.update(device=device, rssi=s["rssi"] * 0.85 + med * 0.15, at=time.time())
             # Operator ที่เพิ่งได้รับเชิญยังไม่มีกุญแจติดตาม: ขอจากชิปเอง
             if t.is_admin and not t.track and t.id not in self._syncing:
                 self._syncing.add(t.id)
