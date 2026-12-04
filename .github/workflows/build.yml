@@ -84,7 +84,7 @@ jobs:
           python -m venv simenv
           .\simenv\Scripts\python.exe -m pip install -r desktop/requirements-sim.txt pyinstaller
           .\simenv\Scripts\python.exe desktop/test_simulator.py
-          .\simenv\Scripts\python.exe -m PyInstaller --noconfirm --onefile --windowed --name SmartTag-Simulator --collect-all bless --collect-all bleak --collect-submodules winrt --collect-submodules bleak_winrt desktop/tag_simulator.py
+          .\simenv\Scripts\python.exe -m PyInstaller --noconfirm --onefile --windowed --name SmartTag-Simulator --collect-all bless --collect-all bleak --collect-submodules winrt --collect-submodules bleak_winrt --collect-all pysetupdi --hidden-import pysetupdi desktop/tag_simulator.py
           Copy-Item dist\SmartTag-Simulator.exe SmartTag-Simulator.exe
       - uses: actions/upload-artifact@v4
         with:
