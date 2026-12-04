@@ -2,6 +2,7 @@
 # ผลลัพธ์อยู่ที่หน้า Releases ของ repository:
 #   SmartTracker.apk          → ติดตั้งบนมือถือ Android
 #   SmartTracker.exe          → เปิดบน Windows
+#   SmartTag-Simulator.exe    → ให้คอม Windows ทำตัวเป็นสติ๊กเกอร์
 #   SmartTracker-macOS.zip    → แตกไฟล์แล้วเปิดบน Mac (ชิป Apple M1 ขึ้นไป)
 name: Build apps
 
@@ -68,6 +69,15 @@ jobs:
         run: |
           pyinstaller --noconfirm --onefile --windowed --name SmartTracker --collect-all bleak desktop/tracker_desktop.py
           copy dist\SmartTracker.exe SmartTracker.exe
+      - name: Build Windows สติ๊กเกอร์จำลอง (.exe)
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        run: |
+          python -m venv simenv
+          simenv\Scripts\python -m pip install -r desktop/requirements-sim.txt pyinstaller
+          simenv\Scripts\python desktop/test_simulator.py
+          simenv\Scripts\pyinstaller --noconfirm --onefile --windowed --name SmartTag-Simulator --collect-all bless --collect-all bleak --collect-submodules winrt desktop/tag_simulator.py
+          copy dist\SmartTag-Simulator.exe SmartTag-Simulator.exe
       - name: Build macOS app
         if: runner.os == 'macOS'
         run: |
@@ -80,6 +90,7 @@ jobs:
           name: desktop-${{ runner.os }}
           path: |
             SmartTracker.exe
+            SmartTag-Simulator.exe
             SmartTracker-macOS.zip
           if-no-files-found: ignore
 
@@ -101,6 +112,7 @@ jobs:
             ดาวน์โหลดไฟล์ที่ตรงกับเครื่องของคุณ
             - มือถือ Android: SmartTracker.apk
             - Windows: SmartTracker.exe
+            - Windows ใช้คอมแทนสติ๊กเกอร์: SmartTag-Simulator.exe
             - Mac (M1 ขึ้นไป): SmartTracker-macOS.zip
           files: out/*
           fail_on_unmatched_files: false
