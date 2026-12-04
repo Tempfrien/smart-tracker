@@ -69,22 +69,23 @@ jobs:
         run: |
           pyinstaller --noconfirm --onefile --windowed --name SmartTracker --collect-all bleak desktop/tracker_desktop.py
           copy dist\SmartTracker.exe SmartTracker.exe
+      # bless ใช้ไลบรารี Bluetooth ชุดเก่าที่ชนกับ bleak ใหม่บน Python 3.12 จึงสร้างด้วย 3.11
+      - uses: actions/setup-python@v5
+        if: runner.os == 'Windows'
+        with:
+          python-version: "3.11"
       - name: Build Windows สติ๊กเกอร์จำลอง (.exe)
         if: runner.os == 'Windows'
         continue-on-error: true
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python --version
           python -m venv simenv
-          simenv\Scripts\python -m pip install -r desktop/requirements-sim.txt pyinstaller
-          simenv\Scripts\python desktop/test_simulator.py
-          simenv\Scripts\pyinstaller --noconfirm --onefile --windowed --name SmartTag-Simulator --collect-all bless --collect-all bleak --collect-submodules winrt desktop/tag_simulator.py
-          copy dist\SmartTag-Simulator.exe SmartTag-Simulator.exe
-      - name: Build macOS app
-        if: runner.os == 'macOS'
-        run: |
-          pyinstaller --noconfirm --windowed --name SmartTracker --osx-bundle-identifier com.smarttracker.desktop --collect-all bleak desktop/tracker_desktop.py
-          /usr/libexec/PlistBuddy -c "Add :NSBluetoothAlwaysUsageDescription string 'ใช้ค้นหาสติ๊กเกอร์ Smart Tracker'" dist/SmartTracker.app/Contents/Info.plist
-          codesign --force --deep --sign - dist/SmartTracker.app
-          ditto -c -k --keepParent dist/SmartTracker.app SmartTracker-macOS.zip
+          .\simenv\Scripts\python.exe -m pip install -r desktop/requirements-sim.txt pyinstaller
+          .\simenv\Scripts\python.exe desktop/test_simulator.py
+          .\simenv\Scripts\python.exe -m PyInstaller --noconfirm --onefile --windowed --name SmartTag-Simulator --collect-all bless --collect-all bleak --collect-submodules winrt --collect-submodules bleak_winrt desktop/tag_simulator.py
+          Copy-Item dist\SmartTag-Simulator.exe SmartTag-Simulator.exe
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ runner.os }}
