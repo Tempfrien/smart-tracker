@@ -206,8 +206,28 @@ class Tag {
       );
 }
 
+/// ปัดตัวเลขให้เหมาะกับความแม่นจริงของ RSSI (ไม่โชว์ทศนิยมที่แกว่ง)
+String fmtDist(double d) {
+  if (d < 1) return '< 1 ม.';
+  if (d < 5) return '${(d * 2).round() / 2} ม.';
+  if (d < 20) return '${d.round()} ม.';
+  return '${(d / 5).round() * 5} ม.';
+}
+
 class Seen {
-  Seen(this.device, this.rssi, this.at, [this.connectable = true]);
+  Seen(this.device, this.rssi, this.at, [this.connectable = true]) {
+    recent.add(rssi);
+  }
+  final List<double> recent = [];
+
+  /// กรองสัญญาณแกว่ง: มัธยฐาน 15 ค่าล่าสุด (ตัดค่ากระโดด) แล้วเฉลี่ยแบบนุ่ม
+  void add(int v) {
+    recent.add(v.toDouble());
+    if (recent.length > 15) recent.removeAt(0);
+    final sorted = [...recent]..sort();
+    final med = sorted[sorted.length ~/ 2];
+    rssi = rssi * 0.85 + med * 0.15;
+  }
   BluetoothDevice device;
   bool connectable;
   double rssi;
@@ -284,7 +304,7 @@ class TrackerModel extends ChangeNotifier {
         } else {
           s.device = r.device;
           s.connectable = r.advertisementData.connectable;
-          s.rssi = s.rssi * 0.8 + r.rssi * 0.2;
+          s.add(r.rssi);
           s.at = DateTime.now();
         }
         changed = true;
@@ -447,7 +467,7 @@ class _HomePageState extends State<HomePage> {
     final ago = DateTime.now().difference(s.at).inSeconds;
     return ago > 30
         ? 'เห็นล่าสุด ${ago ~/ 60} นาทีก่อน'
-        : '~${estDistance(s.rssi, t.txAt1m).toStringAsFixed(1)} ม.';
+        : '~${fmtDist(estDistance(s.rssi, t.txAt1m))}';
   }
 
   @override
@@ -693,7 +713,7 @@ class _TagPageState extends State<TagPage> {
                 child: Padding(
                   padding: const EdgeInsets.all(24),
                   child: Column(children: [
-                    Text(d == null ? '—' : '~${d.toStringAsFixed(1)} ม.',
+                    Text(d == null ? '—' : '~${fmtDist(d)}',
                         style: Theme.of(context).textTheme.displayMedium),
                     Text(d == null ? 'กำลังค้นหา…' : 'RSSI ${s!.rssi.toStringAsFixed(0)} dBm  $hint'),
                   ]),
