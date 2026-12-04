@@ -207,8 +207,9 @@ class Tag {
 }
 
 class Seen {
-  Seen(this.device, this.rssi, this.at);
+  Seen(this.device, this.rssi, this.at, [this.connectable = true]);
   BluetoothDevice device;
+  bool connectable;
   double rssi;
   DateTime at;
 }
@@ -279,9 +280,10 @@ class TrackerModel extends ChangeNotifier {
         }
         final s = seen[t.id];
         if (s == null) {
-          seen[t.id] = Seen(r.device, r.rssi.toDouble(), DateTime.now());
+          seen[t.id] = Seen(r.device, r.rssi.toDouble(), DateTime.now(), r.advertisementData.connectable);
         } else {
           s.device = r.device;
+          s.connectable = r.advertisementData.connectable;
           s.rssi = s.rssi * 0.8 + r.rssi * 0.2;
           s.at = DateTime.now();
         }
@@ -294,6 +296,22 @@ class TrackerModel extends ChangeNotifier {
       }
     }
     if (changed && !_paused) notifyListeners();
+  }
+
+  Future<BluetoothDevice?> _findGattDevice() async {
+    final found = Completer<BluetoothDevice?>();
+    final sub = FlutterBluePlus.onScanResults.listen((rs) {
+      for (final r in rs) {
+        if (r.advertisementData.serviceUuids.contains(kSvc) && !found.isCompleted) {
+          found.complete(r.device);
+        }
+      }
+    });
+    await FlutterBluePlus.startScan(withServices: [kSvc], timeout: const Duration(seconds: 8));
+    final d = await found.future.timeout(const Duration(seconds: 8), onTimeout: () => null);
+    await sub.cancel();
+    await FlutterBluePlus.stopScan();
+    return d;
   }
 
   /// ส่งคำสั่งไปที่ชิป
@@ -326,7 +344,8 @@ class TrackerModel extends ChangeNotifier {
 
     _paused = true;
     await FlutterBluePlus.stopScan();
-    final dev = s.device;
+    // สติ๊กเกอร์จริงเชื่อมต่อได้ตรง ๆ ส่วนคอมพิวเตอร์จำลองส่ง GATT แยกอีกสัญญาณ ต้องหาเพิ่ม
+    final dev = s.connectable ? s.device : (await _findGattDevice() ?? s.device);
     try {
       await dev.connect(timeout: const Duration(seconds: 10));
       final svc = (await dev.discoverServices()).firstWhere((x) => x.uuid == kSvc);
