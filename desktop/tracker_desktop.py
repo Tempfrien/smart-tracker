@@ -27,6 +27,7 @@ MAGIC_ADV, MAGIC_ADMIN = 0xA7, 0xA9
 ROT_PERIOD = 86400
 UNSYNCED = 0xFFFFFFFF
 MAX_ADMINS, TAG_LEN, NO_SLOT = 4, 6, 0xFF
+SVC_UUID = "7a1e0001-5a17-4e2b-9c3d-1f2e3d4c5b6a"
 NONCE_CHR = "7a1e0002-5a17-4e2b-9c3d-1f2e3d4c5b6a"
 CMD_CHR = "7a1e0003-5a17-4e2b-9c3d-1f2e3d4c5b6a"
 RESP_CHR = "7a1e0004-5a17-4e2b-9c3d-1f2e3d4c5b6a"
@@ -300,8 +301,18 @@ class Tracker:
         from bleak import BleakClient
         await self.stop_scan()
         try:
-            async with BleakClient(s["device"], timeout=20) as client:
-                await run_commands(t, BleakLink(client), cmds, claim, sync)
+            try:
+                async with BleakClient(s["device"], timeout=20) as client:
+                    await run_commands(t, BleakLink(client), cmds, claim, sync)
+            except Exception:
+                # คอมพิวเตอร์จำลองสติ๊กเกอร์: GATT อยู่คนละสัญญาณกับรหัส ให้หาจาก service UUID
+                from bleak import BleakScanner
+                dev = await BleakScanner.find_device_by_filter(
+                    lambda d, a: SVC_UUID in [u.lower() for u in a.service_uuids], timeout=8)
+                if dev is None:
+                    raise
+                async with BleakClient(dev, timeout=20) as client:
+                    await run_commands(t, BleakLink(client), cmds, claim, sync)
         finally:
             try:
                 await self.start_scan()
