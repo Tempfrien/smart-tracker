@@ -284,17 +284,19 @@ class Radio:
             await self._start_gatt()
             self.gatt_ok = True
         except Exception as e:
-            errors.append(f"GATT: {e}")
+            errors.append(f"รับคำสั่ง: {type(e).__name__}: {e}")
         try:
             await self._start_listener()
         except Exception as e:
-            errors.append(f"ฟังสัญญาณเรียก: {e}")
+            errors.append(f"ฟังสัญญาณเรียก: {type(e).__name__}: {e}")
         while True:
             try:
                 self._update_adv()
             except Exception as e:
                 self.adv_ok = False
-                errors = errors[-2:] + [f"ส่งสัญญาณ: {e}"]
+                self._last_payload = None
+                msg = f"ส่งสัญญาณ: {type(e).__name__}: {e}"
+                errors = [x for x in errors if not x.startswith("ส่งสัญญาณ")] + [msg]
             parts = []
             parts.append("ส่งสัญญาณ ✓" if self.adv_ok else ("ล่องหน (เงียบ)" if not self.core.advertising() else "ส่งสัญญาณ ✗"))
             parts.append("รับคำสั่ง ✓" if self.gatt_ok else "รับคำสั่ง ✗")
@@ -336,7 +338,14 @@ class Radio:
 
         def buf(b: bytes):
             w = DataWriter()
-            w.write_bytes(list(b))
+            try:
+                w.write_bytes(bytes(b))
+            except TypeError:
+                try:
+                    from winrt.system import Array
+                except ImportError:
+                    from bleak_winrt.system import Array
+                w.write_bytes(Array("B", bytes(b)))
             return w.detach_buffer()
 
         want = self.core.advertising()
@@ -461,7 +470,7 @@ def main() -> None:
     big.pack(anchor="w")
     info = tk.Label(left, text="", justify="left", anchor="w", font=("Segoe UI", 10))
     info.pack(anchor="w", fill="x")
-    radio_lbl = tk.Label(left, text="", justify="left", anchor="w", fg="#555")
+    radio_lbl = tk.Label(left, text="", justify="left", anchor="w", fg="#555", wraplength=470)
     radio_lbl.pack(anchor="w", fill="x", pady=(6, 6))
     tk.Label(left, text="บันทึกคำสั่ง", anchor="w").pack(anchor="w")
     log = tk.Text(left, height=14, state="disabled")
