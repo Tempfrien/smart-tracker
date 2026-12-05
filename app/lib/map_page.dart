@@ -1,8 +1,7 @@
 // หน้าแผนที่: สติ๊กเกอร์น่าจะอยู่ตรงไหน (แผนที่ OpenStreetMap ฟรี ไม่ต้องใช้ API key)
 //
 //   วงสีแดง   = บริเวณที่สติ๊กเกอร์น่าจะอยู่ (เล็กลงเมื่อเดินวัดจากหลายจุด)
-//   วงจาง ๆ   = จุดที่เคยได้ยินสัญญาณ และระยะที่วัดได้ตอนนั้น
-//   วงกระเพื่อม = กำลังได้ยินสัญญาณอยู่ตอนนี้ (แบบเรดาร์) รัศมีเท่าระยะที่วัดได้
+//   วงรอบตัวเรา = ระยะที่วัดได้ตอนนี้ (ตามตัวเราไปตลอด) + คลื่นเรดาร์กระเพื่อม
 //   จุดสีน้ำเงิน = ตำแหน่งของโทรศัพท์
 
 import 'dart:math';
@@ -94,6 +93,11 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
         ]),
       );
 
+  Widget _stat(BuildContext context, String label, String value) => Column(children: [
+        Text(label, style: Theme.of(context).textTheme.labelMedium),
+        Text(value, style: Theme.of(context).textTheme.headlineSmall),
+      ]);
+
   Widget _body(BuildContext context) {
     final list = model.sightings[t.id] ?? const <Sighting>[];
     final area = estimateArea(list);
@@ -113,7 +117,6 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
       WidgetsBinding.instance.addPostFrameCallback((_) => _goTo(start, zoom));
     }
 
-    final recent = list.length > 8 ? list.sublist(list.length - 8) : list;
     return Stack(children: [
       FlutterMap(
         mapController: _map,
@@ -132,15 +135,6 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
             userAgentPackageName: 'com.smarttracker.smart_tracker',
           ),
           CircleLayer(circles: [
-            for (final p in recent)
-              CircleMarker(
-                point: LatLng(p.lat, p.lon),
-                radius: max(1.0, p.dist),
-                useRadiusInMeter: true,
-                color: scheme.primary.withOpacity(0.04),
-                borderColor: scheme.primary.withOpacity(0.35),
-                borderStrokeWidth: 1,
-              ),
             if (area != null)
               CircleMarker(
                 point: areaPoint!,
@@ -155,6 +149,16 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
             AnimatedBuilder(
               animation: _pulse,
               builder: (context, _) => CircleLayer(circles: [
+                // วงระยะรอบตัวเรา: เดินไปไหนวงก็ตามไป
+                CircleMarker(
+                  point: phonePoint,
+                  radius: max(0.5, dNow),
+                  useRadiusInMeter: true,
+                  color: scheme.primary.withOpacity(0.08),
+                  borderColor: scheme.primary,
+                  borderStrokeWidth: 2,
+                ),
+                // คลื่นเรดาร์ขยายออกจากตัวเรา
                 CircleMarker(
                   point: phonePoint,
                   radius: max(0.5, dNow * _pulse.value),
@@ -201,28 +205,21 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
         top: 10,
         child: Card(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-              Text(
-                live
-                    ? 'กำลังได้ยินสัญญาณ · ห่างประมาณ ${fmtDist(dNow!)}'
-                    : list.isEmpty
-                        ? 'ยังไม่มีตำแหน่งของสติ๊กเกอร์นี้'
-                        : 'ได้ยินล่าสุด ${agoText(list.last.at)}',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              const SizedBox(height: 2),
-              Text(
-                area != null
-                    ? 'น่าจะอยู่ในวงสีแดง รัศมีประมาณ ${fmtDist(area.radius)} (จาก ${area.used} จุด) '
-                        '· เดินวัดจากหลายมุมแล้ววงจะเล็กลง'
-                    : 'เปิด GPS แล้วเดินเข้าใกล้สติ๊กเกอร์ แอปจะจดตำแหน่งให้เอง',
-              ),
-              if (model.locationProblem != null) ...[
-                const SizedBox(height: 4),
-                Text(model.locationProblem!, style: TextStyle(color: scheme.error)),
-                TextButton(onPressed: model.startLocation, child: const Text('ลองอีกครั้ง')),
-              ],
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
+                // ระยะบนแผนที่: จากตำแหน่ง GPS ของเรา ถึงจุดที่คำนวณว่าของอยู่ (หมุดสีแดง)
+                _stat(context, 'ห่างจากของ',
+                    area != null && phone != null
+                        ? fmtDist(metersBetween(phone.lat, phone.lon, area.lat, area.lon))
+                        : '—'),
+                _stat(context, 'วงค้นหา', area != null ? fmtDist(area.radius) : '—'),
+              ]),
+              if (model.locationProblem != null)
+                TextButton(
+                  onPressed: model.startLocation,
+                  child: Text('เปิด GPS / อนุญาตตำแหน่ง', style: TextStyle(color: scheme.error)),
+                ),
             ]),
           ),
         ),
