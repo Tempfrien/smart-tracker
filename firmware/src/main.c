@@ -104,7 +104,7 @@ static bool connected;
 static int64_t dfu_open_until;
 
 static struct bt_le_ext_adv *adv_1m, *adv_coded;
-/* ไฟ: บอร์ดที่กำหนด trk-led ใน boards/*.overlay ใช้ขานั้น (เช่น micro:bit) ไม่งั้นใช้ led0 */
+/* ไฟ: บอร์ดที่กำหนด trk-led ในไฟล์ overlay ของบอร์ด ใช้ขานั้น (เช่น micro:bit) ไม่งั้นใช้ led0 */
 #if DT_NODE_EXISTS(DT_ALIAS(trk_led))
 #define TRK_LED_NODE DT_ALIAS(trk_led)
 #else
