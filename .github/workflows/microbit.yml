@@ -20,13 +20,19 @@ jobs:
   microbit:
     name: micro:bit V2 (.hex)
     runs-on: ubuntu-22.04
-    container: ghcr.io/zephyrproject-rtos/ci:v0.26.13
-    env:
-      CMAKE_PREFIX_PATH: /opt/toolchains
     steps:
       - uses: actions/checkout@v4
         with:
           path: smart-tracker
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: ติดตั้งเครื่องมือ
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build gperf device-tree-compiler ccache
+          pip install west
 
       - name: ดาวน์โหลด Zephyr (เฉพาะส่วนที่ใช้)
         run: |
@@ -34,10 +40,21 @@ jobs:
           cd zp
           west config manifest.project-filter -- '-.*,+cmsis,+hal_nordic'
           west update --narrow -o=--depth=1
+          pip install -r zephyr/scripts/requirements-base.txt
+
+      # ใช้ตัวแปลงโค้ดเฉพาะชิป ARM (เล็ก) แทน docker ที่ใหญ่จนดิสก์เต็ม
+      - name: ติดตั้ง Zephyr SDK (ARM อย่างเดียว)
+        run: |
+          cd ~
+          wget -q https://github.com/zephyrproject-rtos/sdk-ng/releases/download/v0.16.8/zephyr-sdk-0.16.8_linux-x86_64_minimal.tar.xz
+          tar xf zephyr-sdk-0.16.8_linux-x86_64_minimal.tar.xz
+          rm zephyr-sdk-0.16.8_linux-x86_64_minimal.tar.xz
+          cd zephyr-sdk-0.16.8
+          ./setup.sh -t arm-zephyr-eabi -c
 
       - name: สร้าง seed ใหม่ + QR
         run: |
-          pip3 install cryptography "qrcode[pil]"
+          pip install cryptography "qrcode[pil]"
           python3 smart-tracker/tools/provision.py | tee seed.txt
 
       - name: Build
