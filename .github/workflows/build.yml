@@ -50,10 +50,11 @@ jobs:
           else
             echo "::warning::ยังไม่ได้ตั้ง Secret ANDROID_KEYSTORE_B64 แอปที่ได้จะอัปเดตทับตัวเก่าไม่ได้"
           fi
-      - name: ทดสอบตัวอัปเดตในแอป
+      - name: ทดสอบโค้ดในแอป (ตัวอัปเดต + ตัวหาตำแหน่งบนแผนที่)
         run: |
           flutter pub get
           dart run tool/test_app_update.dart
+          dart run tool/test_locate.dart
       - name: Build APK
         run: |
           flutter build apk --release \
