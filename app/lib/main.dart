@@ -656,7 +656,7 @@ class _HomePageState extends State<HomePage> {
     final ago = DateTime.now().difference(s.at).inSeconds;
     return ago > 30
         ? 'เห็นล่าสุด ${ago ~/ 60} นาทีก่อน'
-        : '~${fmtDist(estDistance(s.rssi, t.txAt1m))}';
+        : fmtDist(estDistance(s.rssi, t.txAt1m));
   }
 
   @override
@@ -927,7 +927,7 @@ class _TagPageState extends State<TagPage> {
                 child: Padding(
                   padding: const EdgeInsets.all(24),
                   child: Column(children: [
-                    Text(d == null ? '—' : '~${fmtDist(d)}',
+                    Text(d == null ? '—' : fmtDist(d),
                         style: Theme.of(context).textTheme.displayMedium),
                     Text(d == null ? 'กำลังค้นหา…' : 'RSSI ${s!.rssi.toStringAsFixed(0)} dBm  $hint'),
                   ]),

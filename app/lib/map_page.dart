@@ -208,11 +208,16 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
             child: Column(mainAxisSize: MainAxisSize.min, children: [
               Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
-                // ระยะบนแผนที่: จากตำแหน่ง GPS ของเรา ถึงจุดที่คำนวณว่าของอยู่ (หมุดสีแดง)
-                _stat(context, 'ห่างจากของ',
-                    area != null && phone != null
-                        ? fmtDist(metersBetween(phone.lat, phone.lon, area.lat, area.lon))
-                        : '—'),
+                // ยังได้ยินสัญญาณ: ใช้ระยะจากสัญญาณ (ตรงกับหน้าสติ๊กเกอร์)
+                // หลุดสัญญาณแล้ว: ใช้ระยะบนแผนที่จาก GPS ของเราถึงหมุดสีแดง
+                _stat(
+                    context,
+                    dNow != null ? 'ห่างจากของ (สัญญาณ)' : 'ห่างจากของ (แผนที่)',
+                    dNow != null
+                        ? fmtDist(dNow)
+                        : area != null && phone != null
+                            ? fmtDist(metersBetween(phone.lat, phone.lon, area.lat, area.lon))
+                            : '—'),
                 _stat(context, 'วงค้นหา', area != null ? fmtDist(area.radius) : '—'),
               ]),
               if (model.locationProblem != null)
