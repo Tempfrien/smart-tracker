@@ -1,24 +1,22 @@
-# สร้างเฟิร์มแวร์ให้ micro:bit V2 ทำงานแทนสติ๊กเกอร์ (ฟรีบน GitHub)
-# ผลลัพธ์ในหน้า Releases (ชื่อ "micro:bit (build N)"):
-#   SmartTag-microbit.hex  → ลากไปวางในไดรฟ์ MICROBIT
-#   seed_qr.png            → QR ให้แอปสแกนตอนเพิ่มแท็ก (ทุก build ได้ seed ใหม่)
-name: Build micro:bit
+# ตรวจว่าเฟิร์มแวร์ยังคอมไพล์ให้ micro:bit V2 ได้ ทุกครั้งที่แก้โค้ดใน firmware/
+# ไม่ลงไฟล์ .hex ไว้ในหน้า Releases เพราะ repo เป็น Public และไฟล์ .hex มี seed อยู่ข้างใน
+# (ใครโหลดได้ก็จะรู้ seed) ไฟล์สำหรับเครื่องจริงให้สร้าง seed ใหม่แยกต่างหาก
+name: Check micro:bit firmware
 
 on:
   push:
     branches: [main, master]
     paths:
       - "firmware/**"
-      - "tools/provision.py"
       - ".github/workflows/microbit.yml"
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   microbit:
-    name: micro:bit V2 (.hex)
+    name: micro:bit V2 (คอมไพล์ผ่านไหม)
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -31,7 +29,7 @@ jobs:
       - name: ติดตั้งเครื่องมือ
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build gperf device-tree-compiler ccache
+          sudo apt-get install -y --no-install-recommends ninja-build gperf device-tree-compiler
           pip install west
 
       - name: ดาวน์โหลด Zephyr (เฉพาะส่วนที่ใช้)
@@ -52,28 +50,7 @@ jobs:
           cd zephyr-sdk-0.16.8
           ./setup.sh -t arm-zephyr-eabi -c
 
-      - name: สร้าง seed ใหม่ + QR
-        run: |
-          pip install cryptography "qrcode[pil]"
-          python3 smart-tracker/tools/provision.py | tee seed.txt
-
       - name: Build
         run: |
           cd zp
           west build -p always -b bbc_microbit_v2 -d build ../smart-tracker/firmware
-          cp build/zephyr/zephyr.hex ../SmartTag-microbit.hex
-          cp ../smart-tracker/tools/seed_qr.png ../seed_qr.png
-
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: microbit-${{ github.run_number }}
-          name: micro:bit (build ${{ github.run_number }})
-          body: |
-            วิธีใช้
-            1. เสียบ micro:bit V2 เข้าคอม จะมีไดรฟ์ชื่อ MICROBIT
-            2. ลาก SmartTag-microbit.hex ไปวางในไดรฟ์นั้น รอไฟกะพริบหยุด
-            3. เปิดแอปมือถือ กด + แล้วสแกน seed_qr.png
-          files: |
-            SmartTag-microbit.hex
-            seed_qr.png
-            seed.txt

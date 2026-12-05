@@ -36,10 +36,30 @@ jobs:
         run: |
           flutter create . --platforms=android --org com.smarttracker --project-name smart_tracker
           python3 ci/patch_android.py
-      - name: Build APK
+      # ทุก build ต้องเซ็นด้วยกุญแจเดียวกัน แอปถึงจะอัปเดตทับตัวเก่าได้
+      - name: เตรียมกุญแจเซ็นแอป
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "TRK_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "TRK_KEYSTORE_PASS=smarttracker" >> "$GITHUB_ENV"
+            echo "TRK_KEY_ALIAS=smarttracker" >> "$GITHUB_ENV"
+            echo "ใช้กุญแจเซ็นแอปจาก Secret แล้ว"
+          else
+            echo "::warning::ยังไม่ได้ตั้ง Secret ANDROID_KEYSTORE_B64 แอปที่ได้จะอัปเดตทับตัวเก่าไม่ได้"
+          fi
+      - name: ทดสอบตัวอัปเดตในแอป
         run: |
           flutter pub get
-          flutter build apk --release
+          dart run tool/test_app_update.dart
+      - name: Build APK
+        run: |
+          flutter build apk --release \
+            --build-number=${{ github.run_number }} \
+            --dart-define=BUILD_NUMBER=${{ github.run_number }} \
+            --dart-define=REPO=${{ github.repository }}
           cp build/app/outputs/flutter-apk/app-release.apk ../SmartTracker.apk
       - uses: actions/upload-artifact@v4
         with:
@@ -60,10 +80,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: ใส่เลข build ลงแอป (ใช้เช็กอัปเดต)
+        shell: bash
+        run: printf 'BUILD = %s\nREPO = "%s"\n' "${{ github.run_number }}" "${{ github.repository }}" > desktop/build_info.py
       - name: ติดตั้งไลบรารี
         run: pip install -r desktop/requirements.txt pyinstaller
       - name: ทดสอบตรรกะกับชิปจำลอง
-        run: python desktop/test_desktop.py
+        run: |
+          python desktop/test_desktop.py
+          python desktop/test_updater.py
       - name: Build Windows .exe
         if: runner.os == 'Windows'
         run: |
@@ -110,6 +135,7 @@ jobs:
           tag_name: build-${{ github.run_number }}
           name: Smart Tracker (build ${{ github.run_number }})
           body: |
+            เครื่องที่ติดตั้งแล้ว กดปุ่มอัปเดตในแอปได้เลย ไม่ต้องโหลดเอง
             ดาวน์โหลดไฟล์ที่ตรงกับเครื่องของคุณ
             - มือถือ Android: SmartTracker.apk
             - Windows: SmartTracker.exe
