@@ -1,7 +1,7 @@
 // โค้ด Android เพิ่มเติม
 //   1) smart_tracker/advertise : ให้โทรศัพท์ส่งสัญญาณเรียกสติ๊กเกอร์ในโหมดล่องหน
 //   2) smart_tracker/update    : ติดตั้งแอปเวอร์ชันใหม่ที่โหลดจาก GitHub (Android จะถามยืนยันก่อนเสมอ)
-//   3) smart_tracker/location  : ตำแหน่ง GPS ของโทรศัพท์ (ใช้วาดแผนที่ว่าได้ยินสติ๊กเกอร์ที่ไหน)
+//   3) smart_tracker/location  : ตำแหน่ง GPS + ความดันอากาศ (บารอมิเตอร์ ใช้บอกชั้น) ของโทรศัพท์
 // ci/patch_android.py จะคัดลอกไฟล์นี้ไปแทน MainActivity.kt ที่ flutter create สร้าง (พร้อมใส่ package ให้)
 
 import android.Manifest
@@ -13,6 +13,10 @@ import android.bluetooth.le.AdvertiseSettings
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -35,6 +39,21 @@ class MainActivity : FlutterActivity() {
     private var wantLocation = false
     private var locationOn = false
     private var lastLocation: Location? = null
+    // บารอมิเตอร์ (มีในมือถือส่วนใหญ่ ไม่มีก็ไม่เป็นไร แค่บอกชั้นไม่ได้)
+    private var pressureOn = false
+    private var hpa: Double? = null
+    private var hpaAt = 0L
+    private val pressureListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent) {
+            val v = event.values[0].toDouble()
+            val old = hpa
+            hpa = if (old == null || SystemClock.elapsedRealtime() - hpaAt > 10_000L) v else old * 0.9 + v * 0.1
+            hpaAt = SystemClock.elapsedRealtime()
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
+
     private val locationListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
             if (isBetter(location)) lastLocation = location
@@ -123,6 +142,7 @@ class MainActivity : FlutterActivity() {
                                     "lon" to l.longitude,
                                     "acc" to l.accuracy.toDouble(),
                                     "age" to (SystemClock.elapsedRealtimeNanos() - l.elapsedRealtimeNanos) / 1_000_000L,
+                                    "hpa" to (if (SystemClock.elapsedRealtime() - hpaAt < 10_000L) hpa else null),
                                 )
                             )
                         }
@@ -186,6 +206,7 @@ class MainActivity : FlutterActivity() {
     /** รับตำแหน่งจาก GPS และเครือข่ายทุก 3 วินาที คืน false ถ้ายังไม่มีสิทธิ์หรือปิด GPS อยู่ */
     private fun startLocationUpdates(): Boolean {
         if (!hasLocationPermission()) return false
+        startPressure()
         val lm = getSystemService(LOCATION_SERVICE) as LocationManager
         var any = false
         for (provider in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
@@ -203,7 +224,21 @@ class MainActivity : FlutterActivity() {
         return any
     }
 
+    private fun startPressure() {
+        if (pressureOn) return
+        val sm = getSystemService(SENSOR_SERVICE) as SensorManager
+        val sensor = sm.getDefaultSensor(Sensor.TYPE_PRESSURE) ?: return
+        pressureOn = sm.registerListener(pressureListener, sensor, SensorManager.SENSOR_DELAY_NORMAL)
+    }
+
+    private fun stopPressure() {
+        if (!pressureOn) return
+        (getSystemService(SENSOR_SERVICE) as SensorManager).unregisterListener(pressureListener)
+        pressureOn = false
+    }
+
     private fun stopLocationUpdates() {
+        stopPressure()
         if (!locationOn) return
         (getSystemService(LOCATION_SERVICE) as LocationManager).removeUpdates(locationListener)
         locationOn = false
