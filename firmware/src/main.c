@@ -104,7 +104,27 @@ static bool connected;
 static int64_t dfu_open_until;
 
 static struct bt_le_ext_adv *adv_1m, *adv_coded;
-static const struct gpio_dt_spec led = GPIO_DT_SPEC_GET(DT_ALIAS(led0), gpios);
+/* ไฟ: บอร์ดที่กำหนด trk-led ใน boards/*.overlay ใช้ขานั้น (เช่น micro:bit) ไม่งั้นใช้ led0 */
+#if DT_NODE_EXISTS(DT_ALIAS(trk_led))
+#define TRK_LED_NODE DT_ALIAS(trk_led)
+#else
+#define TRK_LED_NODE DT_ALIAS(led0)
+#endif
+static const struct gpio_dt_spec led = GPIO_DT_SPEC_GET(TRK_LED_NODE, gpios);
+#if DT_NODE_EXISTS(DT_ALIAS(trk_ledcol))
+/* LED แบบเมทริกซ์: ต้องดึงขาคอลัมน์ลงด้วย ไฟถึงจะติด */
+static const struct gpio_dt_spec ledcol = GPIO_DT_SPEC_GET(DT_ALIAS(trk_ledcol), gpios);
+#endif
+#if DT_NODE_EXISTS(DT_ALIAS(trk_buzzer))
+/* ลำโพง/บัซเซอร์แบบ passive: สลับขาประมาณ 2.7 kHz ให้มีเสียง */
+#define TRK_HAS_TONE 1
+static const struct gpio_dt_spec buzzer = GPIO_DT_SPEC_GET(DT_ALIAS(trk_buzzer), gpios);
+static void tone_fn(struct k_timer *t)
+{
+	gpio_pin_toggle_dt(&buzzer);
+}
+K_TIMER_DEFINE(tone_timer, tone_fn, NULL);
+#endif
 
 static uint8_t mfg[2 + 1 + 1 + 16];
 static uint8_t svc[2 + 1 + MAX_ADMINS * ADMIN_TAG_LEN];
@@ -357,10 +377,22 @@ static K_WORK_DELAYABLE_DEFINE(blink_work, blink_fn);
 static void blink_fn(struct k_work *w)
 {
 	gpio_pin_toggle_dt(&led);
+#ifdef TRK_HAS_TONE
+	if (blink_left & 1) {
+		k_timer_start(&tone_timer, K_USEC(185), K_USEC(185));
+	} else {
+		k_timer_stop(&tone_timer);
+		gpio_pin_set_dt(&buzzer, 0);
+	}
+#endif
 	if (--blink_left > 0) {
 		k_work_schedule(&blink_work, K_MSEC(250));
 	} else {
 		gpio_pin_set_dt(&led, 0);
+#ifdef TRK_HAS_TONE
+		k_timer_stop(&tone_timer);
+		gpio_pin_set_dt(&buzzer, 0);
+#endif
 	}
 }
 
@@ -643,6 +675,12 @@ static void rotate_fn(struct k_work *w)
 int main(void)
 {
 	gpio_pin_configure_dt(&led, GPIO_OUTPUT_INACTIVE);
+#if DT_NODE_EXISTS(DT_ALIAS(trk_ledcol))
+	gpio_pin_configure_dt(&ledcol, GPIO_OUTPUT_ACTIVE);
+#endif
+#ifdef TRK_HAS_TONE
+	gpio_pin_configure_dt(&buzzer, GPIO_OUTPUT_INACTIVE);
+#endif
 #ifdef TRK_OTA
 	mgmt_callback_register(&dfu_gate_cb);
 #endif
