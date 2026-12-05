@@ -1,0 +1,62 @@
+# สร้างเฟิร์มแวร์ให้ micro:bit V2 ทำงานแทนสติ๊กเกอร์ (ฟรีบน GitHub)
+# ผลลัพธ์ในหน้า Releases (ชื่อ "micro:bit (build N)"):
+#   SmartTag-microbit.hex  → ลากไปวางในไดรฟ์ MICROBIT
+#   seed_qr.png            → QR ให้แอปสแกนตอนเพิ่มแท็ก (ทุก build ได้ seed ใหม่)
+name: Build micro:bit
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "firmware/**"
+      - "tools/provision.py"
+      - ".github/workflows/microbit.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  microbit:
+    name: micro:bit V2 (.hex)
+    runs-on: ubuntu-22.04
+    container: ghcr.io/zephyrproject-rtos/ci:v0.26.13
+    env:
+      CMAKE_PREFIX_PATH: /opt/toolchains
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: smart-tracker
+
+      - name: ดาวน์โหลด Zephyr (เฉพาะส่วนที่ใช้)
+        run: |
+          west init -m https://github.com/zephyrproject-rtos/zephyr --mr v3.7.0 zp
+          cd zp
+          west config manifest.project-filter -- '-.*,+cmsis,+hal_nordic'
+          west update --narrow -o=--depth=1
+
+      - name: สร้าง seed ใหม่ + QR
+        run: |
+          pip3 install cryptography "qrcode[pil]"
+          python3 smart-tracker/tools/provision.py | tee seed.txt
+
+      - name: Build
+        run: |
+          cd zp
+          west build -p always -b bbc_microbit_v2 -d build ../smart-tracker/firmware
+          cp build/zephyr/zephyr.hex ../SmartTag-microbit.hex
+          cp ../smart-tracker/tools/seed_qr.png ../seed_qr.png
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: microbit-${{ github.run_number }}
+          name: micro:bit (build ${{ github.run_number }})
+          body: |
+            วิธีใช้
+            1. เสียบ micro:bit V2 เข้าคอม จะมีไดรฟ์ชื่อ MICROBIT
+            2. ลาก SmartTag-microbit.hex ไปวางในไดรฟ์นั้น รอไฟกะพริบหยุด
+            3. เปิดแอปมือถือ กด + แล้วสแกน seed_qr.png
+          files: |
+            SmartTag-microbit.hex
+            seed_qr.png
+            seed.txt
