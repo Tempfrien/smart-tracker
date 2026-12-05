@@ -2,8 +2,8 @@
 """Smart Tracker — แอปคอมพิวเตอร์ (Windows / macOS / Linux)
 
 ทำได้เหมือนแอปมือถือ: เพิ่มสติ๊กเกอร์ด้วยรหัส, แสดงระยะ, อ้างสิทธิ์ Owner, ส่งเสียง,
-โหมดล่องหน, เชิญ Member/Operator (แสดง QR), เปลี่ยนกุญแจติดตาม, โอน/ถอนสิทธิ์
-ทำไม่ได้: สแกน QR ด้วยกล้อง (ให้วางรหัสแทน) และเรียกสติ๊กเกอร์ในโหมดล่องหน
+เชิญ Member/Operator (แสดง QR), เปลี่ยนกุญแจติดตาม, โอน/ถอนสิทธิ์
+ทำไม่ได้: สแกน QR ด้วยกล้อง (ให้วางรหัสแทน)
 
 โปรโตคอลตรงกับ firmware/src/main.c และ app/lib/main.dart
 ต้องใช้: pip install -r requirements.txt  แล้วรัน  python tracker_desktop.py
@@ -366,7 +366,6 @@ class App:
         for key, text, cmd in (
             ("claim", "อ้างสิทธิ์เป็น Owner", self.claim),
             ("find", "ให้ส่งเสียง / กะพริบ", self.find),
-            ("stealth", "เปิดโหมดล่องหน", self.toggle_stealth),
             ("member", "เชิญ Member (แสดง QR)", self.share_member),
             ("rekey", "เปลี่ยนกุญแจติดตาม", self.rekey),
             ("ops", "จัดการ Operator", self.manage_ops),
@@ -473,10 +472,9 @@ class App:
             self.dist.configure(text=f"~{est_distance(s['rssi'], t.tx1m):.1f} ม." if fresh else "—")
             self.sub.configure(text=f"{t.name} · {ROLE_NAMES.get(t.role, t.role)}"
                                + (f" · RSSI {s['rssi']:.0f} dBm" if fresh else " · กำลังค้นหา…"))
-            state.update(claim=t.role == "unclaimed", find=t.is_admin, stealth=t.is_admin,
+            state.update(claim=t.role == "unclaimed", find=t.is_admin,
                          member=t.is_admin and bool(t.track), rekey=t.is_admin, ops=t.is_owner,
                          calib=s is not None, leave=True)
-            self.buttons["stealth"].configure(text="ปิดโหมดล่องหน" if t.stealth else "เปิดโหมดล่องหน")
             self.buttons["leave"].configure(text="ถอนสิทธิ์ตัวเอง" if t.is_admin else "ลบออกจากแอป")
         for k, b in self.buttons.items():
             b.state(["!disabled"] if state[k] and not self.busy else ["disabled"])
@@ -541,17 +539,6 @@ class App:
         t = self.selected()
         if t:
             self.run("สั่งส่งเสียง", self.tr.exec(t, [(FIND, b"", None)]))
-
-    def toggle_stealth(self) -> None:
-        t = self.selected()
-        if not t:
-            return
-        new = not t.stealth
-
-        def ok():
-            t.stealth = new
-            self.tr.save()
-        self.run("เปลี่ยนโหมด", self.tr.exec(t, [(SET_MODE, bytes([1 if new else 0]), None)]), ok)
 
     def share_member(self) -> None:
         t = self.selected()
