@@ -44,7 +44,6 @@ const int cmdGetTrackKey = 14;
 const int roleNone = 0, roleOwner = 1, roleOperator = 2;
 
 // ช่องทางไปโค้ด Android (MainActivity.kt) สำหรับให้โทรศัพท์ส่งสัญญาณเรียกสติ๊กเกอร์
-const _advChannel = MethodChannel('smart_tracker/advertise');
 const _updChannel = MethodChannel('smart_tracker/update');
 const _locChannel = MethodChannel('smart_tracker/location');
 
@@ -691,7 +690,7 @@ class _HomePageState extends State<HomePage> {
                   : ListView(children: [
                       for (final t in model.tags)
                         ListTile(
-                          leading: Icon(t.stealth ? Icons.visibility_off : Icons.sell),
+                          leading: const Icon(Icons.sell),
                           title: Text(t.name),
                           subtitle: Text('${roleName(t.role)} · ${_status(t)}'),
                           trailing: const Icon(Icons.chevron_right),
@@ -893,20 +892,6 @@ class _TagPageState extends State<TagPage> {
   void _shareMember() => showQr(context, 'เชิญเป็น Member', 'TRKM:${t.trackKeyHex}',
       'คนที่สแกนจะดูตำแหน่งได้อย่างเดียว ถ้าจะยกเลิกสิทธิ์ ให้กด "เปลี่ยนกุญแจติดตาม"');
 
-  // เรียกสติ๊กเกอร์ในโหมดล่องหน: โทรศัพท์ส่งสัญญาณเรียก 40 วินาที (Android เท่านั้น)
-  Future<void> _call() async {
-    try {
-      await _advChannel.invokeMethod('start', {'company': kCompanyId, 'data': t.callPayload()});
-      toast(context, 'กำลังเรียก… รอสติ๊กเกอร์ตื่น (ไม่เกิน 30 วิ)');
-      await Future.delayed(const Duration(seconds: 40));
-      await _advChannel.invokeMethod('stop');
-    } on MissingPluginException {
-      toast(context, 'ปุ่มนี้ใช้ได้เฉพาะ Android');
-    } on PlatformException catch (e) {
-      toast(context, 'เรียกไม่ได้: ${e.message}');
-    }
-  }
-
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(title: Text('${t.name} · ${roleName(t.role)}')),
@@ -949,27 +934,11 @@ class _TagPageState extends State<TagPage> {
                 ),
                 const Text('คนแรกที่อ้างสิทธิ์จะเป็น Owner คนเดียว', textAlign: TextAlign.center),
               ],
-              OutlinedButton.icon(
-                onPressed: off || t.trackKeyHex.isEmpty ? null : _call,
-                icon: const Icon(Icons.wifi_tethering),
-                label: const Text('เรียกสติ๊กเกอร์ (โหมดล่องหน, Android)'),
-              ),
               if (t.isAdmin) ...[
                 FilledButton.icon(
                   onPressed: off ? null : () => _run('สั่งส่งเสียง', () => model.exec(t, [Cmd(cmdFind)])),
                   icon: const Icon(Icons.campaign),
                   label: const Text('ให้สติ๊กเกอร์ส่งเสียง/กะพริบ'),
-                ),
-                SwitchListTile(
-                  title: const Text('โหมดล่องหน'),
-                  value: t.stealth,
-                  onChanged: off
-                      ? null
-                      : (v) => _run('เปลี่ยนโหมด', () async {
-                            await model.exec(t, [Cmd(cmdSetMode, [v ? 1 : 0])]);
-                            t.stealth = v;
-                            await model.save();
-                          }),
                 ),
                 ListTile(
                   leading: const Icon(Icons.group_add),
