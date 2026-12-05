@@ -32,11 +32,12 @@ String ridHash(List<int> rid) => SHA256Digest()
 
 /// รายงานหนึ่งรายการจากเครือข่าย
 class NetReport {
-  NetReport(this.lat, this.lon, this.acc, this.rssi, this.source, this.at);
+  NetReport(this.lat, this.lon, this.acc, this.rssi, this.source, this.at, [this.hpa]);
   final double lat, lon, acc;
   final int rssi;
   final String source; // app | gateway
   final DateTime at;
+  final double? hpa; // ความดันอากาศตอนได้ยิน (ใช้บอกชั้น)
 
   /// แปลงเป็นจุดบนแผนที่ (ระยะประมาณจากความแรงสัญญาณ ใช้ค่ามาตรฐาน -59 dBm ที่ 1 ม.)
   Sighting toSighting() => Sighting(lat, lon, acc, pow(10, (-59 - rssi) / 25).toDouble(), at);
@@ -89,6 +90,7 @@ class ServerApi {
           (r['rssi'] as num).toInt(),
           '${r['source']}',
           DateTime.parse('${r['created_at']}').toLocal(),
+          (r['hpa'] as num?)?.toDouble(),
         ),
     ];
   }
@@ -121,6 +123,7 @@ class Reporter {
       'acc': double.parse(fix.acc.toStringAsFixed(1)),
       'rssi': rssi.clamp(-127, 20),
       'source': 'app',
+      if (fix.hpa != null && fix.hpa! > 300 && fix.hpa! < 1100) 'hpa': double.parse(fix.hpa!.toStringAsFixed(2)),
     });
     // เน็ตหลุดนาน: ทิ้งรายงานเก่าสุด (ไม่ทิ้งระหว่างกำลังส่ง เพื่อไม่ให้ลบผิดรายการ)
     if (!_sending && _pending.length > maxPending) _pending.removeRange(0, _pending.length - maxPending);

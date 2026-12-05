@@ -12,10 +12,11 @@ import 'dart:math';
 
 /// ตำแหน่งของโทรศัพท์ (จาก GPS)
 class PhoneFix {
-  PhoneFix(this.lat, this.lon, this.acc, this.at);
+  PhoneFix(this.lat, this.lon, this.acc, this.at, [this.hpa]);
   final double lat, lon;
   final double acc; // ความคลาดของ GPS (เมตร)
   final DateTime at;
+  final double? hpa; // ความดันอากาศจากบารอมิเตอร์ (null = เครื่องนี้ไม่มีเซ็นเซอร์)
 }
 
 /// ได้ยินสติ๊กเกอร์ 1 ครั้ง: ตอนนั้นโทรศัพท์อยู่ที่ไหน และสติ๊กเกอร์ห่างประมาณกี่เมตร
