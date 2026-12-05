@@ -11,9 +11,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 
+import 'floors.dart';
 import 'locate.dart';
 import 'main.dart' show Tag, estDistance, fmtDist, model;
 import 'network.dart' show networkConfigured;
+import 'theme.dart';
 
 class MapPage extends StatefulWidget {
   const MapPage({super.key, required this.tag});
@@ -69,7 +71,7 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(
+        appBar: cuteAppBar(
           title: Text('${t.name} · แผนที่'),
           actions: [
             IconButton(tooltip: 'ล้างจุด', icon: const Icon(Icons.delete_sweep), onPressed: _clear),
@@ -99,10 +101,26 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
         ]),
       );
 
-  Widget _stat(BuildContext context, String label, String value) => Column(children: [
-        Text(label, style: Theme.of(context).textTheme.labelMedium),
-        Text(value, style: Theme.of(context).textTheme.headlineSmall),
-      ]);
+  Widget _stat(BuildContext context, String label, String value) => Expanded(
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+          decoration: BoxDecoration(color: const Color(0xFFF7F3FF), borderRadius: BorderRadius.circular(16)),
+          child: Column(children: [
+            Text(value, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: kInk)),
+            Text(label, style: const TextStyle(fontSize: 12, color: kInkSoft), textAlign: TextAlign.center),
+          ]),
+        ),
+      );
+
+  /// "อยู่สูงกว่าคุณ ~2 ชั้น" เฉพาะเมื่อ: รายงานมีความดัน + ตรงนั้นเป็นตึก + ใหม่ไม่เกิน 20 นาที
+  /// + โทรศัพท์เรามีบารอมิเตอร์ (ไม่ครบข้อใดข้อหนึ่ง หรือไม่มีเน็ต = ไม่แสดง)
+  String? _floorLine() {
+    final ref = model.netFloorRef[t.id];
+    final mine = model.phone?.hpa;
+    if (ref == null || ref.hpa == null || mine == null) return null;
+    if (DateTime.now().difference(ref.at).inMinutes >= 20) return null;
+    return floorText(floorsAbove(mine, ref.hpa!));
+  }
 
   /// จุดที่เราได้ยินเอง + รายงานจากเครือข่าย เรียงตามเวลา
   List<Sighting> _allSightings() => [
@@ -153,9 +171,9 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
                 point: areaPoint!,
                 radius: area.radius,
                 useRadiusInMeter: true,
-                color: Colors.red.withOpacity(0.18),
-                borderColor: Colors.red,
-                borderStrokeWidth: 2.5,
+                color: kPink.withOpacity(0.22),
+                borderColor: const Color(0xFFFF7FAE),
+                borderStrokeWidth: 3,
               ),
           ]),
           if (phonePoint != null && dNow != null)
@@ -189,7 +207,7 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
                 width: 44,
                 height: 44,
                 alignment: Alignment.topCenter,
-                child: const Icon(Icons.location_on, color: Colors.red, size: 44),
+                child: const Text('📍', style: TextStyle(fontSize: 36)),
               ),
             if (phonePoint != null)
               Marker(
@@ -198,7 +216,7 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
                 height: 22,
                 child: Container(
                   decoration: BoxDecoration(
-                    color: Colors.blue,
+                    color: const Color(0xFF7B6CF6),
                     shape: BoxShape.circle,
                     border: Border.all(color: Colors.white, width: 3),
                     boxShadow: const [BoxShadow(blurRadius: 4, color: Colors.black26)],
@@ -217,10 +235,11 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
         right: 10,
         top: 10,
         child: Card(
+          color: Colors.white.withOpacity(0.93),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            padding: const EdgeInsets.all(12),
             child: Column(mainAxisSize: MainAxisSize.min, children: [
-              Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
+              Row(children: [
                 // ยังได้ยินสัญญาณ: ใช้ระยะจากสัญญาณ (ตรงกับหน้าสติ๊กเกอร์)
                 // หลุดสัญญาณแล้ว: ใช้ระยะบนแผนที่จาก GPS ของเราถึงหมุดสีแดง
                 _stat(
@@ -231,8 +250,19 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
                         : area != null && phone != null
                             ? fmtDist(metersBetween(phone.lat, phone.lon, area.lat, area.lon))
                             : '—'),
+                const SizedBox(width: 10),
                 _stat(context, 'วงค้นหา', area != null ? fmtDist(area.radius) : '—'),
               ]),
+              if (_floorLine() case final floor?)
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(top: 8),
+                  padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 10),
+                  decoration: BoxDecoration(color: const Color(0xFFFFF0D6), borderRadius: BorderRadius.circular(14)),
+                  child: Text('🏢 $floor',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Color(0xFF9A6A00), fontWeight: FontWeight.w700, fontSize: 14)),
+                ),
               if (net.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(top: 4),

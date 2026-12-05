@@ -21,6 +21,8 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_update.dart';
+import 'theme.dart';
+import 'floors.dart';
 import 'locate.dart';
 import 'map_page.dart';
 import 'network.dart';
@@ -105,6 +107,7 @@ class Tag {
     this.fixedEpoch = kUnsynced,
     this.stealth = false,
     this.txAt1m = -59,
+    this.emoji = '',
   })  : slotRoles = slotRoles ?? List.filled(kMaxAdmins, 0),
         opNames = opNames ?? {},
         opKeys = opKeys ?? {};
@@ -124,6 +127,9 @@ class Tag {
   int fixedEpoch;
   bool stealth;
   double txAt1m;
+  String emoji; // อีโมจิที่เลือกเอง ('' = เดาจากชื่อ)
+
+  String get icon => emoji.isNotEmpty ? emoji : guessEmoji(name);
 
   bool get isAdmin => role == 'owner' || role == 'operator';
   bool get isOwner => role == 'owner';
@@ -203,6 +209,7 @@ class Tag {
         'fe': fixedEpoch,
         'stealth': stealth,
         'tx': txAt1m,
+        'em': emoji,
       };
 
   factory Tag.fromJson(Map<String, dynamic> j) => Tag(
@@ -221,6 +228,7 @@ class Tag {
         fixedEpoch: j['fe'] ?? kUnsynced,
         stealth: j['stealth'] ?? false,
         txAt1m: (j['tx'] ?? -59).toDouble(),
+        emoji: j['em'] ?? '',
       );
 }
 
@@ -283,6 +291,9 @@ class TrackerModel extends ChangeNotifier {
   final Map<String, List<Sighting>> netSightings = {}; // tag.id → รายงานจากเครือข่าย (เก่า → ใหม่)
   final Map<String, DateTime> _netFetched = {};
   String? netError;
+  // บอกชั้น: รายงานล่าสุดที่มีความดันอากาศ และพิกัดนั้นเป็นอาคาร (เช็กกับ OpenStreetMap)
+  final Map<String, NetReport> netFloorRef = {};
+  final BuildingCheck _buildings = BuildingCheck();
 
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
@@ -330,6 +341,7 @@ class TrackerModel extends ChangeNotifier {
         (m['lon'] as num).toDouble(),
         (m['acc'] as num).toDouble(),
         DateTime.now().subtract(Duration(milliseconds: (m['age'] as num).toInt())),
+        (m['hpa'] as num?)?.toDouble(),
       );
       locationProblem = null;
       if (!_paused) notifyListeners();
@@ -394,8 +406,23 @@ class TrackerModel extends ChangeNotifier {
       final got = await ServerApi.fromConfig().find(hashes);
       netSightings[t.id] = [for (final r in got.reversed) r.toSighting()];
       netError = null;
+      // รายงานใหม่สุดที่มีความดัน (ไม่เกิน 20 นาที) → เช็กว่าตรงนั้นเป็นตึกไหม
+      NetReport? ref;
+      for (final r in got) {
+        if (r.hpa != null && DateTime.now().difference(r.at).inMinutes < 20) {
+          ref = r;
+          break;
+        }
+      }
+      final inBuilding = ref == null ? null : await _buildings.isBuilding(ref.lat, ref.lon);
+      if (ref != null && inBuilding == true) {
+        netFloorRef[t.id] = ref;
+      } else {
+        netFloorRef.remove(t.id); // ไม่มีตึก / เช็กไม่ได้ (ไม่มีเน็ต) = ไม่บอกชั้น
+      }
     } catch (e) {
       netError = '$e';
+      netFloorRef.remove(t.id); // ไม่มีเน็ต = ไม่บอกชั้น
     }
     notifyListeners();
   }
@@ -567,7 +594,7 @@ class TrackerApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) => MaterialApp(
         title: 'Smart Tracker',
-        theme: ThemeData(colorSchemeSeed: const Color(0xFF0E7490), useMaterial3: true),
+        theme: cuteTheme,
         home: const HomePage(),
       );
 }
@@ -704,24 +731,79 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  String _status(Tag t) {
+  /// ระยะตอนนี้ (null = ไม่ได้ยินใน 30 วินาที)
+  double? _dist(Tag t) {
     final s = model.seen[t.id];
-    if (s == null) return 'ยังไม่พบสัญญาณ';
-    final ago = DateTime.now().difference(s.at).inSeconds;
-    return ago > 30
-        ? 'เห็นล่าสุด ${ago ~/ 60} นาทีก่อน'
-        : fmtDist(estDistance(s.rssi, t.txAt1m));
+    if (s == null || DateTime.now().difference(s.at).inSeconds > 30) return null;
+    return estDistance(s.rssi, t.txAt1m);
   }
 
-  @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(
-          title: const Text('สติ๊กเกอร์ของฉัน'),
-          actions: [
+  String _sub(Tag t) {
+    final s = model.seen[t.id];
+    final role = roleName(t.role);
+    if (s == null) {
+      final last = model.sightings[t.id];
+      return last != null && last.isNotEmpty ? '$role · เจอ ${agoText(last.last.at)}' : '$role · ยังไม่เคยเจอ';
+    }
+    final ago = DateTime.now().difference(s.at).inSeconds;
+    return ago <= 30 ? '$role · เจอเมื่อกี้' : '$role · เจอ ${agoText(s.at)}';
+  }
+
+  Widget _tagCard(Tag t) {
+    final d = _dist(t);
+    final kind = d == null ? Near.lost : (d < 5 ? Near.near : Near.mid);
+    final bars = d == null ? 0 : (d < 3 ? 3 : (d < 12 ? 2 : 1));
+    final chip = d == null ? 'หลุดสัญญาณ' : (kind == Near.near ? '${fmtDist(d)} 💚' : fmtDist(d));
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(24),
+        onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => TagPage(tag: t))),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Row(children: [
+            EmojiAvatar(t.icon, tint: tintFor(t.id)),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(t.name,
+                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: kInk),
+                    overflow: TextOverflow.ellipsis),
+                Text(_sub(t), style: const TextStyle(fontSize: 13, color: kInkSoft)),
+                const SizedBox(height: 4),
+                SignalBars(bars),
+              ]),
+            ),
+            DistChip(chip, kind),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Widget _header(BuildContext context) => Container(
+        decoration: const BoxDecoration(
+          gradient: kHeaderGradient,
+          borderRadius: BorderRadius.vertical(bottom: Radius.circular(30)),
+        ),
+        padding: EdgeInsets.fromLTRB(20, MediaQuery.of(context).padding.top + 12, 12, 16),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            const Expanded(
+              child: Text('ของของฉัน 🧸',
+                  style: TextStyle(fontSize: 26, fontWeight: FontWeight.w800, color: kInk)),
+            ),
+            _roundIcon(
+              Badge(isLabelVisible: _update != null, child: const Icon(Icons.system_update, color: kInk)),
+              kBuild > 0 ? 'อัปเดตแอป (ตอนนี้ build $kBuild)' : 'อัปเดตแอป',
+              () => _update != null ? runAppUpdate(context, _update!) : _checkUpdate(),
+            ),
             if (networkConfigured)
-              ListenableBuilder(
-                listenable: model,
-                builder: (context, _) => PopupMenuButton<String>(
+              Container(
+                margin: const EdgeInsets.only(left: 6),
+                decoration: BoxDecoration(color: Colors.white54, borderRadius: BorderRadius.circular(14)),
+                child: PopupMenuButton<String>(
+                  icon: const Icon(Icons.more_horiz, color: kInk),
                   onSelected: (_) => model.setHelpNetwork(!model.helpNetwork),
                   itemBuilder: (_) => [
                     CheckedPopupMenuItem(
@@ -732,49 +814,65 @@ class _HomePageState extends State<HomePage> {
                   ],
                 ),
               ),
-            IconButton(
-              tooltip: kBuild > 0 ? 'อัปเดตแอป (ตอนนี้ build $kBuild)' : 'อัปเดตแอป',
-              icon: Badge(isLabelVisible: _update != null, child: const Icon(Icons.system_update)),
-              onPressed: () => _update != null ? runAppUpdate(context, _update!) : _checkUpdate(),
-            ),
-          ],
-        ),
-        body: Column(children: [
-          if (_update != null)
-            Card(
-              margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-              color: Theme.of(context).colorScheme.tertiaryContainer,
-              child: ListTile(
-                leading: const Icon(Icons.system_update),
-                title: Text('มีแอปเวอร์ชันใหม่ (build ${_update!.build})'),
-                subtitle: Text('ตอนนี้ build $kBuild · แตะเพื่ออัปเดต'),
-                onTap: () => runAppUpdate(context, _update!),
-              ),
-            ),
-          Expanded(
-            child: ListenableBuilder(
-              listenable: model,
-              builder: (context, _) => model.tags.isEmpty
-                  ? const Center(child: Text('กด + เพื่อเพิ่มสติ๊กเกอร์'))
-                  : ListView(children: [
-                      for (final t in model.tags)
-                        ListTile(
-                          leading: const Icon(Icons.sell),
-                          title: Text(t.name),
-                          subtitle: Text('${roleName(t.role)} · ${_status(t)}'),
-                          trailing: const Icon(Icons.chevron_right),
-                          onTap: () => Navigator.push(
-                              context, MaterialPageRoute(builder: (_) => TagPage(tag: t))),
-                        ),
-                    ]),
-            ),
-          ),
+          ]),
+          const Text('สวัสดี! วันนี้ของอยู่ครบไหมนะ ✨', style: TextStyle(fontSize: 14, color: Color(0xFF6D5F9A))),
+          const SizedBox(height: 12),
+          Row(children: [
+            StatPill('${model.tags.length}', 'สติ๊กเกอร์'),
+            const SizedBox(width: 10),
+            StatPill('${model.tags.where((t) => _dist(t) != null).length}', 'อยู่ใกล้ ๆ'),
+            const SizedBox(width: 10),
+            StatPill(networkConfigured && model.helpNetwork ? '📡' : '💤',
+                networkConfigured && model.helpNetwork ? 'ช่วยหาอยู่' : 'ไม่ได้ช่วยหา'),
+          ]),
         ]),
-        floatingActionButton: FloatingActionButton(
-          tooltip: 'เพิ่มสติ๊กเกอร์',
-          onPressed: () =>
-              Navigator.push(context, MaterialPageRoute(builder: (_) => const AddTagPage())),
-          child: const Icon(Icons.add),
+      );
+
+  Widget _roundIcon(Widget icon, String tip, VoidCallback onTap) => Container(
+        decoration: BoxDecoration(color: Colors.white54, borderRadius: BorderRadius.circular(14)),
+        child: IconButton(tooltip: tip, icon: icon, onPressed: onTap),
+      );
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        body: ListenableBuilder(
+          listenable: model,
+          builder: (context, _) => ListView(padding: EdgeInsets.zero, children: [
+            _header(context),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
+              child: Column(children: [
+                if (_update != null)
+                  Card(
+                    margin: const EdgeInsets.only(bottom: 12),
+                    color: const Color(0xFFFFF1D1),
+                    child: ListTile(
+                      leading: const Text('🎁', style: TextStyle(fontSize: 26)),
+                      title: Text('มีแอปเวอร์ชันใหม่ (build ${_update!.build})'),
+                      subtitle: Text('ตอนนี้ build $kBuild · แตะเพื่ออัปเดต'),
+                      onTap: () => runAppUpdate(context, _update!),
+                    ),
+                  ),
+                for (final t in model.tags) _tagCard(t),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(color: const Color(0xFFE3D7F5), width: 2),
+                  ),
+                  child: Text(
+                      model.tags.isEmpty ? 'ยังไม่มีสติ๊กเกอร์เลย แตะ ＋ เพื่อเพิ่มอันแรก 🐣' : 'แตะ ＋ เพื่อเพิ่มสติ๊กเกอร์ใหม่ 🐣',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Color(0xFFB0A3D0), fontSize: 13)),
+                ),
+              ]),
+            ),
+          ]),
+        ),
+        floatingActionButton: GradientFab(
+          label: 'เพิ่ม',
+          onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const AddTagPage())),
         ),
       );
 }
@@ -789,6 +887,7 @@ class AddTagPage extends StatefulWidget {
 class _AddTagPageState extends State<AddTagPage> {
   final _name = TextEditingController(text: 'กระเป๋า');
   final _code = TextEditingController();
+  String _emoji = '🎒';
 
   Future<void> _scanQr() async {
     final v = await Navigator.push<String>(
@@ -814,6 +913,7 @@ class _AddTagPageState extends State<AddTagPage> {
       toast(context, 'รหัสไม่ถูกต้อง');
       return;
     }
+    t.emoji = _emoji;
     model.tags.add(t);
     await model.save();
     if (mounted) Navigator.pop(context);
@@ -821,9 +921,13 @@ class _AddTagPageState extends State<AddTagPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('เพิ่มสติ๊กเกอร์')),
+        appBar: cuteAppBar(title: const Text('เพิ่มสติ๊กเกอร์')),
         body: ListView(padding: const EdgeInsets.all(16), children: [
           TextField(controller: _name, decoration: const InputDecoration(labelText: 'ชื่อ')),
+          const SizedBox(height: 12),
+          const Text('เลือกไอคอน', style: TextStyle(color: kInkSoft)),
+          const SizedBox(height: 6),
+          EmojiPicker(value: _emoji, onChanged: (e) => setState(() => _emoji = e)),
           const SizedBox(height: 12),
           TextField(
             controller: _code,
@@ -857,7 +961,7 @@ class _QrPageState extends State<QrPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('สแกน QR')),
+        appBar: cuteAppBar(title: const Text('สแกน QR')),
         body: MobileScanner(onDetect: (capture) {
           final v = capture.barcodes.firstOrNull?.rawValue;
           if (!_done && v != null && v.startsWith('TRK')) {
@@ -958,12 +1062,55 @@ class _TagPageState extends State<TagPage> {
     if (mounted) Navigator.pop(context);
   }
 
+  Future<void> _edit() async {
+    final name = TextEditingController(text: t.name);
+    var emoji = t.icon;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => StatefulBuilder(
+        builder: (c, set) => AlertDialog(
+          title: const Text('แก้ชื่อ / ไอคอน'),
+          content: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              TextField(controller: name, decoration: const InputDecoration(labelText: 'ชื่อ')),
+              const SizedBox(height: 12),
+              EmojiPicker(value: emoji, onChanged: (e) => set(() => emoji = e)),
+            ]),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('ยกเลิก')),
+            FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('บันทึก')),
+          ],
+        ),
+      ),
+    );
+    if (ok != true) return;
+    setState(() {
+      if (name.text.trim().isNotEmpty) t.name = name.text.trim();
+      t.emoji = emoji;
+    });
+    await model.save();
+  }
+
+  String _cuteHint(double? d, String trend) {
+    if (d == null) return 'ยังไม่ได้ยินสัญญาณ ลองเดินไปรอบ ๆ นะ 🔍';
+    if (d < 2) return 'ใกล้มากแล้ว! มองรอบ ๆ ตัวเลย 👀';
+    if (trend == 'ใกล้ขึ้น') return 'อุ่นขึ้นแล้ว เดินทางนี้ต่อเลย 🔥';
+    if (trend == 'ไกลออก') return 'เย็นลง ลองเดินกลับทางเดิมนะ ❄️';
+    return d < 10 ? 'อยู่แถวนี้แหละ ค่อย ๆ หานะ 🧐' : 'ได้ยินแล้ว แต่ยังอยู่ไกลหน่อย 🚶';
+  }
+
   void _shareMember() => showQr(context, 'เชิญเป็น Member', 'TRKM:${t.trackKeyHex}',
       'คนที่สแกนจะดูตำแหน่งได้อย่างเดียว ถ้าจะยกเลิกสิทธิ์ ให้กด "เปลี่ยนกุญแจติดตาม"');
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: Text('${t.name} · ${roleName(t.role)}')),
+        appBar: cuteAppBar(
+          title: Text('${t.icon} ${t.name}'),
+          actions: [
+            IconButton(tooltip: 'แก้ชื่อ / ไอคอน', icon: const Icon(Icons.edit_outlined), onPressed: _edit),
+          ],
+        ),
         body: ListenableBuilder(
           listenable: model,
           builder: (context, _) {
@@ -976,25 +1123,50 @@ class _TagPageState extends State<TagPage> {
             }
             if (d != null) _lastD = d;
             final off = _busy;
-            return ListView(padding: const EdgeInsets.all(16), children: [
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(children: [
-                    Text(d == null ? '—' : fmtDist(d),
-                        style: Theme.of(context).textTheme.displayMedium),
-                    Text(d == null ? 'กำลังค้นหา…' : 'RSSI ${s!.rssi.toStringAsFixed(0)} dBm  $hint'),
-                  ]),
-                ),
+            final last = model.sightings[t.id];
+            return ListView(padding: const EdgeInsets.fromLTRB(20, 20, 20, 32), children: [
+              Center(child: RingBadge(t.icon, active: d != null)),
+              const SizedBox(height: 10),
+              Text(d == null ? '—' : fmtDist(d),
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 44, fontWeight: FontWeight.w800, color: kInk)),
+              Text(_cuteHint(d, hint),
+                  textAlign: TextAlign.center, style: const TextStyle(fontSize: 15, color: kInkSoft)),
+              Text('${roleName(t.role)}${s == null ? '' : ' · RSSI ${s.rssi.toStringAsFixed(0)} dBm'}',
+                  textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, color: Color(0xFFC0B6DC))),
+              const SizedBox(height: 14),
+              WarmBar(warmth(d)),
+              const SizedBox(height: 18),
+              GridView.count(
+                crossAxisCount: 2,
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                mainAxisSpacing: 12,
+                crossAxisSpacing: 12,
+                childAspectRatio: 1.3,
+                children: [
+                  if (t.isAdmin)
+                    PastelButton('🔔', 'ส่งเสียง + กะพริบ',
+                        color: const Color(0xFFFFE3EF),
+                        onTap: off ? null : () => _run('สั่งส่งเสียง', () => model.exec(t, [Cmd(cmdFind)]))),
+                  PastelButton('🗺️', last != null && last.isNotEmpty ? 'ดูบนแผนที่\n(${agoText(last.last.at)})' : 'ดูบนแผนที่',
+                      color: const Color(0xFFE6E0FF),
+                      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => MapPage(tag: t)))),
+                  PastelButton('📏', 'ปรับเทียบระยะ\n(วางห่าง 1 ม.)',
+                      color: const Color(0xFFDFF6EA),
+                      onTap: s == null
+                          ? null
+                          : () {
+                              t.txAt1m = s.rssi;
+                              model.save();
+                              toast(context, 'ปรับเทียบแล้ว');
+                            }),
+                  if (t.isAdmin)
+                    PastelButton('💌', 'เชิญ Member',
+                        color: const Color(0xFFFFF1D1), onTap: t.trackKeyHex.isEmpty ? null : _shareMember),
+                ],
               ),
-              FilledButton.tonalIcon(
-                onPressed: () =>
-                    Navigator.push(context, MaterialPageRoute(builder: (_) => MapPage(tag: t))),
-                icon: const Icon(Icons.map),
-                label: Text(model.sightings[t.id]?.isNotEmpty == true
-                    ? 'ดูบนแผนที่ (เห็นล่าสุด ${agoText(model.sightings[t.id]!.last.at)})'
-                    : 'ดูบนแผนที่'),
-              ),
+              const SizedBox(height: 12),
               if (t.role == 'unclaimed') ...[
                 FilledButton.icon(
                   onPressed: off ? null : _claim,
@@ -1004,16 +1176,6 @@ class _TagPageState extends State<TagPage> {
                 const Text('คนแรกที่อ้างสิทธิ์จะเป็น Owner คนเดียว', textAlign: TextAlign.center),
               ],
               if (t.isAdmin) ...[
-                FilledButton.icon(
-                  onPressed: off ? null : () => _run('สั่งส่งเสียง', () => model.exec(t, [Cmd(cmdFind)])),
-                  icon: const Icon(Icons.campaign),
-                  label: const Text('ให้สติ๊กเกอร์ส่งเสียง/กะพริบ'),
-                ),
-                ListTile(
-                  leading: const Icon(Icons.group_add),
-                  title: const Text('เชิญ Member (ดูตำแหน่งอย่างเดียว)'),
-                  onTap: t.trackKeyHex.isEmpty ? null : _shareMember,
-                ),
                 ListTile(
                   leading: const Icon(Icons.key),
                   title: const Text('เปลี่ยนกุญแจติดตาม'),
@@ -1028,17 +1190,6 @@ class _TagPageState extends State<TagPage> {
                         context, MaterialPageRoute(builder: (_) => OperatorsPage(tag: t))),
                   ),
               ],
-              ListTile(
-                leading: const Icon(Icons.straighten),
-                title: const Text('ปรับเทียบระยะ (วางห่าง 1 เมตร)'),
-                onTap: s == null
-                    ? null
-                    : () {
-                        t.txAt1m = s.rssi;
-                        model.save();
-                        toast(context, 'ปรับเทียบแล้ว');
-                      },
-              ),
               ListTile(
                 leading: const Icon(Icons.logout, color: Colors.red),
                 title: Text(t.isAdmin ? 'ถอนสิทธิ์ตัวเอง' : 'ลบออกจากแอป',
@@ -1123,7 +1274,7 @@ class _OperatorsPageState extends State<OperatorsPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('จัดการ Operator')),
+        appBar: cuteAppBar(title: const Text('จัดการ Operator')),
         body: ListenableBuilder(
           listenable: model,
           builder: (context, _) => ListView(padding: const EdgeInsets.all(16), children: [
