@@ -1,0 +1,24 @@
+/* micro:bit V2 (nRF52833) ทำงานแทนสติ๊กเกอร์
+ * ไฟ  : LED ตรงกลางเมทริกซ์ (ROW3 = P0.15, COL3 = P0.31)
+ * เสียง: ลำโพงบนบอร์ด (P0.00)
+ */
+/ {
+	trk_io {
+		compatible = "gpio-leds";
+		trk_row: trk_row {
+			gpios = <&gpio0 15 GPIO_ACTIVE_HIGH>;
+		};
+		trk_col: trk_col {
+			gpios = <&gpio0 31 GPIO_ACTIVE_LOW>;
+		};
+		trk_spk: trk_spk {
+			gpios = <&gpio0 0 GPIO_ACTIVE_HIGH>;
+		};
+	};
+
+	aliases {
+		trk-led = &trk_row;
+		trk-ledcol = &trk_col;
+		trk-buzzer = &trk_spk;
+	};
+};
