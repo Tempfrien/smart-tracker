@@ -1,7 +1,7 @@
 name: smart_tracker
 description: Smart Tracker Tag prototype app
 publish_to: "none"
-version: 0.2.0+2
+version: 0.3.0+3
 
 environment:
   sdk: ">=3.3.0 <4.0.0"
@@ -14,6 +14,8 @@ dependencies:
   pointycastle: ^3.9.1                    # AES-128
   qr_flutter: ^4.1.0                      # แสดง QR เชิญ Member/Operator
   shared_preferences: ^2.3.2
+  flutter_map: ^7.0.2                     # แผนที่ OpenStreetMap (7.x ใช้กับ Flutter 3.24 ได้ / 8.x ต้อง 3.27+)
+  latlong2: ^0.9.1                        # พิกัด ละติจูด/ลองจิจูด สำหรับแผนที่
 
 flutter:
   uses-material-design: true

@@ -1,0 +1,232 @@
+// หน้าแผนที่: สติ๊กเกอร์น่าจะอยู่ตรงไหน (แผนที่ OpenStreetMap ฟรี ไม่ต้องใช้ API key)
+//
+//   วงสีแดง   = บริเวณที่สติ๊กเกอร์น่าจะอยู่ (เล็กลงเมื่อเดินวัดจากหลายจุด)
+//   วงจาง ๆ   = จุดที่เคยได้ยินสัญญาณ และระยะที่วัดได้ตอนนั้น
+//   วงกระเพื่อม = กำลังได้ยินสัญญาณอยู่ตอนนี้ (แบบเรดาร์) รัศมีเท่าระยะที่วัดได้
+//   จุดสีน้ำเงิน = ตำแหน่งของโทรศัพท์
+
+import 'dart:math';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
+
+import 'locate.dart';
+import 'main.dart' show Tag, estDistance, fmtDist, model;
+
+class MapPage extends StatefulWidget {
+  const MapPage({super.key, required this.tag});
+  final Tag tag;
+  @override
+  State<MapPage> createState() => _MapPageState();
+}
+
+class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
+  final _map = MapController();
+  late final AnimationController _pulse =
+      AnimationController(vsync: this, duration: const Duration(seconds: 2))..repeat();
+  bool _ready = false; // แผนที่พร้อมให้สั่งเลื่อนแล้ว
+  bool _centered = false; // เลื่อนไปหาสติ๊กเกอร์ครั้งแรกแล้ว
+
+  Tag get t => widget.tag;
+
+  @override
+  void initState() {
+    super.initState();
+    model.startLocation();
+  }
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    _map.dispose();
+    super.dispose();
+  }
+
+  void _goTo(LatLng p, double zoom) {
+    if (_ready) _map.move(p, zoom);
+  }
+
+  Future<void> _clear() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('ล้างจุดบนแผนที่'),
+        content: const Text('ลบจุดที่เคยได้ยินสัญญาณทั้งหมดของสติ๊กเกอร์นี้ แล้วเริ่มจดใหม่'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('ยกเลิก')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('ล้าง')),
+        ],
+      ),
+    );
+    if (ok == true) model.clearSightings(t);
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(
+          title: Text('${t.name} · แผนที่'),
+          actions: [
+            IconButton(tooltip: 'ล้างจุด', icon: const Icon(Icons.delete_sweep), onPressed: _clear),
+          ],
+        ),
+        body: ListenableBuilder(listenable: model, builder: (context, _) => _body(context)),
+        floatingActionButton: Column(mainAxisSize: MainAxisSize.min, children: [
+          FloatingActionButton.small(
+            heroTag: 'map_me',
+            tooltip: 'ตำแหน่งของฉัน',
+            onPressed: () {
+              final p = model.phone;
+              if (p != null) _goTo(LatLng(p.lat, p.lon), 18);
+            },
+            child: const Icon(Icons.my_location),
+          ),
+          const SizedBox(height: 10),
+          FloatingActionButton.small(
+            heroTag: 'map_tag',
+            tooltip: 'ไปที่สติ๊กเกอร์',
+            onPressed: () {
+              final a = estimateArea(model.sightings[t.id] ?? const []);
+              if (a != null) _goTo(LatLng(a.lat, a.lon), zoomForRadius(a.radius));
+            },
+            child: const Icon(Icons.sell),
+          ),
+        ]),
+      );
+
+  Widget _body(BuildContext context) {
+    final list = model.sightings[t.id] ?? const <Sighting>[];
+    final area = estimateArea(list);
+    final phone = model.phone;
+    final s = model.seen[t.id];
+    final live = s != null && DateTime.now().difference(s.at).inSeconds < 10;
+    final dNow = live ? estDistance(s.rssi, t.txAt1m) : null;
+    final scheme = Theme.of(context).colorScheme;
+
+    final areaPoint = area == null ? null : LatLng(area.lat, area.lon);
+    final phonePoint = phone == null ? null : LatLng(phone.lat, phone.lon);
+    final start = areaPoint ?? phonePoint;
+    // ข้อมูลมาทีหลังตอนแผนที่เปิดอยู่: เลื่อนไปหาครั้งเดียว ไม่แย่งตอนผู้ใช้กำลังเลื่อนแผนที่เอง
+    if (_ready && !_centered && start != null) {
+      _centered = true;
+      final zoom = area != null ? zoomForRadius(area.radius) : 17.0;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _goTo(start, zoom));
+    }
+
+    final recent = list.length > 8 ? list.sublist(list.length - 8) : list;
+    return Stack(children: [
+      FlutterMap(
+        mapController: _map,
+        options: MapOptions(
+          initialCenter: start ?? const LatLng(13.7563, 100.5018), // ยังไม่มีข้อมูล: กรุงเทพฯ
+          initialZoom: start == null ? 11 : 17,
+          maxZoom: 19,
+          onMapReady: () {
+            _centered = start != null;
+            setState(() => _ready = true);
+          },
+        ),
+        children: [
+          TileLayer(
+            urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+            userAgentPackageName: 'com.smarttracker.smart_tracker',
+          ),
+          CircleLayer(circles: [
+            for (final p in recent)
+              CircleMarker(
+                point: LatLng(p.lat, p.lon),
+                radius: max(1.0, p.dist),
+                useRadiusInMeter: true,
+                color: scheme.primary.withOpacity(0.04),
+                borderColor: scheme.primary.withOpacity(0.35),
+                borderStrokeWidth: 1,
+              ),
+            if (area != null)
+              CircleMarker(
+                point: areaPoint!,
+                radius: area.radius,
+                useRadiusInMeter: true,
+                color: Colors.red.withOpacity(0.18),
+                borderColor: Colors.red,
+                borderStrokeWidth: 2.5,
+              ),
+          ]),
+          if (phonePoint != null && dNow != null)
+            AnimatedBuilder(
+              animation: _pulse,
+              builder: (context, _) => CircleLayer(circles: [
+                CircleMarker(
+                  point: phonePoint,
+                  radius: max(0.5, dNow * _pulse.value),
+                  useRadiusInMeter: true,
+                  color: scheme.primary.withOpacity(0.22 * (1 - _pulse.value)),
+                  borderColor: scheme.primary.withOpacity(1 - _pulse.value),
+                  borderStrokeWidth: 2,
+                ),
+              ]),
+            ),
+          MarkerLayer(markers: [
+            if (areaPoint != null)
+              Marker(
+                point: areaPoint,
+                width: 44,
+                height: 44,
+                alignment: Alignment.topCenter,
+                child: const Icon(Icons.location_on, color: Colors.red, size: 44),
+              ),
+            if (phonePoint != null)
+              Marker(
+                point: phonePoint,
+                width: 22,
+                height: 22,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: Colors.blue,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: Colors.white, width: 3),
+                    boxShadow: const [BoxShadow(blurRadius: 4, color: Colors.black26)],
+                  ),
+                ),
+              ),
+          ]),
+          const RichAttributionWidget(
+            alignment: AttributionAlignment.bottomLeft,
+            attributions: [TextSourceAttribution('OpenStreetMap contributors')],
+          ),
+        ],
+      ),
+      Positioned(
+        left: 10,
+        right: 10,
+        top: 10,
+        child: Card(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+              Text(
+                live
+                    ? 'กำลังได้ยินสัญญาณ · ห่างประมาณ ${fmtDist(dNow!)}'
+                    : list.isEmpty
+                        ? 'ยังไม่มีตำแหน่งของสติ๊กเกอร์นี้'
+                        : 'ได้ยินล่าสุด ${agoText(list.last.at)}',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 2),
+              Text(
+                area != null
+                    ? 'น่าจะอยู่ในวงสีแดง รัศมีประมาณ ${fmtDist(area.radius)} (จาก ${area.used} จุด) '
+                        '· เดินวัดจากหลายมุมแล้ววงจะเล็กลง'
+                    : 'เปิด GPS แล้วเดินเข้าใกล้สติ๊กเกอร์ แอปจะจดตำแหน่งให้เอง',
+              ),
+              if (model.locationProblem != null) ...[
+                const SizedBox(height: 4),
+                Text(model.locationProblem!, style: TextStyle(color: scheme.error)),
+                TextButton(onPressed: model.startLocation, child: const Text('ลองอีกครั้ง')),
+              ],
+            ]),
+          ),
+        ),
+      ),
+    ]);
+  }
+}

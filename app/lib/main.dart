@@ -11,7 +11,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' as io;
 import 'dart:math';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -22,6 +21,8 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_update.dart';
+import 'locate.dart';
+import 'map_page.dart';
 
 // ===================== โปรโตคอล =====================
 const int kCompanyId = 0xFFFF;
@@ -45,6 +46,7 @@ const int roleNone = 0, roleOwner = 1, roleOperator = 2;
 // ช่องทางไปโค้ด Android (MainActivity.kt) สำหรับให้โทรศัพท์ส่งสัญญาณเรียกสติ๊กเกอร์
 const _advChannel = MethodChannel('smart_tracker/advertise');
 const _updChannel = MethodChannel('smart_tracker/update');
+const _locChannel = MethodChannel('smart_tracker/location');
 
 Uint8List aes128(Uint8List key, Uint8List block) {
   final e = AESEngine()..init(true, KeyParameter(key));
@@ -256,12 +258,99 @@ class TrackerModel extends ChangeNotifier {
   StreamSubscription<List<ScanResult>>? _sub;
   bool _paused = false;
 
+  // ---------- แผนที่: จดว่าได้ยินสติ๊กเกอร์ที่ไหน ----------
+  final Map<String, List<Sighting>> sightings = {}; // tag.id → จุดที่ได้ยิน (เก่า → ใหม่)
+  PhoneFix? phone; // ตำแหน่งล่าสุดของโทรศัพท์
+  String? locationProblem; // null = ใช้ตำแหน่งได้
+  Timer? _locTimer, _saveTimer;
+
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
     final raw = p.getString('tags2');
     if (raw != null) {
       tags.addAll((jsonDecode(raw) as List).map((e) => Tag.fromJson(e)));
     }
+    final rawS = p.getString('sightings1');
+    if (rawS != null) {
+      try {
+        (jsonDecode(rawS) as Map<String, dynamic>).forEach((id, list) {
+          sightings[id] = [for (final e in list as List) Sighting.fromJson(e as List)];
+        });
+      } catch (_) {
+        // ข้อมูลเสีย: เริ่มจดใหม่
+      }
+    }
+    notifyListeners();
+  }
+
+  /// เริ่มรับตำแหน่ง GPS (ครั้งแรก Android จะถามขออนุญาต)
+  Future<void> startLocation() async {
+    try {
+      await _locChannel.invokeMethod('start');
+      locationProblem = null;
+    } on PlatformException catch (e) {
+      locationProblem = e.code == 'PERMISSION'
+          ? 'ยังไม่ได้อนุญาตตำแหน่ง (ถ้าไม่มีหน้าต่างถาม ให้เปิดที่ ตั้งค่า → แอป → Smart Tracker → สิทธิ์)'
+          : (e.message ?? e.code);
+    } on MissingPluginException {
+      locationProblem = 'อุปกรณ์นี้ยังไม่รองรับแผนที่';
+      return;
+    }
+    _locTimer ??= Timer.periodic(const Duration(seconds: 3), (_) => _pollLocation());
+    await _pollLocation();
+  }
+
+  Future<void> _pollLocation() async {
+    try {
+      final m = await _locChannel.invokeMapMethod<String, dynamic>('last');
+      if (m == null) return;
+      phone = PhoneFix(
+        (m['lat'] as num).toDouble(),
+        (m['lon'] as num).toDouble(),
+        (m['acc'] as num).toDouble(),
+        DateTime.now().subtract(Duration(milliseconds: (m['age'] as num).toInt())),
+      );
+      locationProblem = null;
+      if (!_paused) notifyListeners();
+    } catch (_) {
+      // ยังไม่มีตำแหน่ง: ลองใหม่รอบหน้า
+    }
+  }
+
+  /// ได้ยินสติ๊กเกอร์: จดตำแหน่งโทรศัพท์ + ระยะ ไว้วาดบนแผนที่
+  void _recordSighting(Tag t, Seen s) {
+    final p = phone;
+    final now = DateTime.now();
+    if (p == null || now.difference(p.at).inSeconds > 20 || p.acc > 100) return; // GPS เก่า/ไม่แม่น
+    final list = sightings.putIfAbsent(t.id, () => []);
+    final point = Sighting(p.lat, p.lon, p.acc, estDistance(s.rssi, t.txAt1m), now);
+    if (list.isNotEmpty) {
+      final last = list.last;
+      if (now.difference(last.at).inSeconds < 5 && metersBetween(last.lat, last.lon, p.lat, p.lon) < 3) {
+        list[list.length - 1] = point; // ยังอยู่ที่เดิม: อัปเดตจุดล่าสุดแทนการเพิ่ม
+        _saveSightingsSoon();
+        return;
+      }
+    }
+    list.add(point);
+    if (list.length > 60) list.removeAt(0);
+    _saveSightingsSoon();
+  }
+
+  void _saveSightingsSoon() {
+    _saveTimer ??= Timer(const Duration(seconds: 10), () async {
+      _saveTimer = null;
+      final p = await SharedPreferences.getInstance();
+      await p.setString(
+        'sightings1',
+        jsonEncode(sightings.map((id, list) => MapEntry(id, [for (final x in list) x.toJson()]))),
+      );
+    });
+  }
+
+  void clearSightings(Tag t) {
+    sightings.remove(t.id);
+    _saveSightingsSoon();
     notifyListeners();
   }
 
@@ -311,6 +400,7 @@ class TrackerModel extends ChangeNotifier {
           s.add(r.rssi);
           s.at = DateTime.now();
         }
+        _recordSighting(t, seen[t.id]!);
         changed = true;
         // Operator ที่เพิ่งได้รับเชิญยังไม่มีกุญแจติดตาม: ขอจากชิปอัตโนมัติ
         if (t.isAdmin && t.trackKeyHex.isEmpty && !_syncing.contains(t.id)) {
@@ -539,7 +629,8 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
-    model.load().then((_) => model.startScan());
+    // ขอสิทธิ์ Bluetooth ก่อน แล้วค่อยขอตำแหน่ง (Android ถามได้ทีละเรื่อง)
+    model.load().then((_) => model.startScan().whenComplete(model.startLocation));
     if (kBuild > 0) _checkUpdate(silent: true); // แอปจาก GitHub: เช็กอัปเดตตอนเปิด
   }
 
@@ -794,6 +885,7 @@ class _TagPageState extends State<TagPage> {
     }
     model.tags.remove(t);
     model.seen.remove(t.id);
+    model.clearSightings(t);
     await model.save();
     if (mounted) Navigator.pop(context);
   }
@@ -840,6 +932,14 @@ class _TagPageState extends State<TagPage> {
                     Text(d == null ? 'กำลังค้นหา…' : 'RSSI ${s!.rssi.toStringAsFixed(0)} dBm  $hint'),
                   ]),
                 ),
+              ),
+              FilledButton.tonalIcon(
+                onPressed: () =>
+                    Navigator.push(context, MaterialPageRoute(builder: (_) => MapPage(tag: t))),
+                icon: const Icon(Icons.map),
+                label: Text(model.sightings[t.id]?.isNotEmpty == true
+                    ? 'ดูบนแผนที่ (เห็นล่าสุด ${agoText(model.sightings[t.id]!.last.at)})'
+                    : 'ดูบนแผนที่'),
               ),
               if (t.role == 'unclaimed') ...[
                 FilledButton.icon(

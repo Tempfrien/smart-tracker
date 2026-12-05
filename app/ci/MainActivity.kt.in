@@ -1,6 +1,7 @@
 // โค้ด Android เพิ่มเติม
 //   1) smart_tracker/advertise : ให้โทรศัพท์ส่งสัญญาณเรียกสติ๊กเกอร์ในโหมดล่องหน
 //   2) smart_tracker/update    : ติดตั้งแอปเวอร์ชันใหม่ที่โหลดจาก GitHub (Android จะถามยืนยันก่อนเสมอ)
+//   3) smart_tracker/location  : ตำแหน่ง GPS ของโทรศัพท์ (ใช้วาดแผนที่ว่าได้ยินสติ๊กเกอร์ที่ไหน)
 // ci/patch_android.py จะคัดลอกไฟล์นี้ไปแทน MainActivity.kt ที่ flutter create สร้าง (พร้อมใส่ package ให้)
 
 import android.Manifest
@@ -12,8 +13,14 @@ import android.bluetooth.le.AdvertiseSettings
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.widget.Toast
 import io.flutter.embedding.android.FlutterActivity
@@ -23,6 +30,22 @@ import java.io.File
 
 class MainActivity : FlutterActivity() {
     private var callback: AdvertiseCallback? = null
+
+    // ตำแหน่งโทรศัพท์: เปิดรับเฉพาะตอนแอปอยู่บนจอ (onStart/onStop) เพื่อประหยัดแบต
+    private var wantLocation = false
+    private var locationOn = false
+    private var lastLocation: Location? = null
+    private val locationListener = object : LocationListener {
+        override fun onLocationChanged(location: Location) {
+            if (isBetter(location)) lastLocation = location
+        }
+
+        // Android รุ่นก่อน 11 บังคับให้มี 3 ฟังก์ชันนี้
+        @Deprecated("Deprecated in Java")
+        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+        override fun onProviderEnabled(provider: String) {}
+        override fun onProviderDisabled(provider: String) {}
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -70,6 +93,49 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "smart_tracker/location")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "start" -> {
+                        wantLocation = true
+                        if (!hasLocationPermission()) {
+                            requestPermissions(
+                                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+                                8
+                            )
+                            result.error("PERMISSION", "กดอนุญาตให้แอปใช้ตำแหน่ง", null)
+                            return@setMethodCallHandler
+                        }
+                        if (!locationOn) locationOn = startLocationUpdates()
+                        if (locationOn) result.success(true)
+                        else result.error("DISABLED", "เปิดตำแหน่ง (GPS) ของโทรศัพท์ก่อน", null)
+                    }
+                    "last" -> {
+                        // ผู้ใช้เพิ่งกดอนุญาต หรือเพิ่งเปิด GPS: เริ่มรับตำแหน่งให้เอง
+                        if (wantLocation && !locationOn) locationOn = startLocationUpdates()
+                        val l = lastLocation
+                        if (l == null) {
+                            result.success(null)
+                        } else {
+                            result.success(
+                                mapOf(
+                                    "lat" to l.latitude,
+                                    "lon" to l.longitude,
+                                    "acc" to l.accuracy.toDouble(),
+                                    "age" to (SystemClock.elapsedRealtimeNanos() - l.elapsedRealtimeNanos) / 1_000_000L,
+                                )
+                            )
+                        }
+                    }
+                    "stop" -> {
+                        wantLocation = false
+                        stopLocationUpdates()
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "smart_tracker/update")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -104,6 +170,53 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun hasLocationPermission() =
+        checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    /** เอาตำแหน่งใหม่กว่า 10 วินาที หรือใหม่พอ ๆ กันแต่แม่นกว่า */
+    private fun isBetter(l: Location): Boolean {
+        val cur = lastLocation ?: return true
+        val dt = l.elapsedRealtimeNanos - cur.elapsedRealtimeNanos
+        return dt > 10_000_000_000L || (dt > -10_000_000_000L && l.accuracy <= cur.accuracy)
+    }
+
+    /** รับตำแหน่งจาก GPS และเครือข่ายทุก 3 วินาที คืน false ถ้ายังไม่มีสิทธิ์หรือปิด GPS อยู่ */
+    private fun startLocationUpdates(): Boolean {
+        if (!hasLocationPermission()) return false
+        val lm = getSystemService(LOCATION_SERVICE) as LocationManager
+        var any = false
+        for (provider in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
+            try {
+                if (!lm.isProviderEnabled(provider)) continue
+                lm.requestLocationUpdates(provider, 3000L, 0f, locationListener, Looper.getMainLooper())
+                lm.getLastKnownLocation(provider)?.let { if (isBetter(it)) lastLocation = it }
+                any = true
+            } catch (e: SecurityException) {
+                // มีแค่สิทธิ์ตำแหน่งแบบหยาบ: ใช้ GPS ไม่ได้ ใช้เครือข่ายแทน
+            } catch (e: IllegalArgumentException) {
+                // เครื่องนี้ไม่มีตัวรับตำแหน่งชนิดนี้
+            }
+        }
+        return any
+    }
+
+    private fun stopLocationUpdates() {
+        if (!locationOn) return
+        (getSystemService(LOCATION_SERVICE) as LocationManager).removeUpdates(locationListener)
+        locationOn = false
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (wantLocation && !locationOn) locationOn = startLocationUpdates()
+    }
+
+    override fun onStop() {
+        stopLocationUpdates()
+        super.onStop()
     }
 
     /** ส่งไฟล์ .apk ให้ PackageInstaller ของ Android (วิธีมาตรฐาน ไม่ต้องใช้ FileProvider) */

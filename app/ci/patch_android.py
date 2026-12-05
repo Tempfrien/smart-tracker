@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ปรับโฟลเดอร์ android/ ที่ `flutter create` สร้าง ให้พร้อม build แอป Smart Tracker
 
-- ใส่สิทธิ์ Bluetooth / กล้อง / อินเทอร์เน็ต / ติดตั้งอัปเดต ใน AndroidManifest.xml
+- ใส่สิทธิ์ Bluetooth / กล้อง / ตำแหน่ง / อินเทอร์เน็ต / ติดตั้งอัปเดต ใน AndroidManifest.xml
 - ตั้งชื่อแอปที่เห็นบนมือถือเป็น "Smart Tracker"
 - ตั้ง minSdk = 24
 - เซ็นแอปด้วยกุญแจเดียวกันทุก build (จาก GitHub Secret) แอปจึงอัปเดตทับตัวเก่าได้
@@ -22,7 +22,8 @@ PERMISSIONS = [
     '<uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE"/>',
     '<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>',
     '<uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30"/>',
-    '<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30"/>',
+    '<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>',      # สแกน BLE (Android 11-) + แผนที่
+    '<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>',
     '<uses-permission android:name="android.permission.CAMERA"/>',
     '<uses-permission android:name="android.permission.INTERNET"/>',                  # เช็ก/โหลดอัปเดต
     '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>',  # ติดตั้งอัปเดต
