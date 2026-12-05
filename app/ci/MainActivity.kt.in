@@ -1,16 +1,25 @@
-// โค้ด Android เพิ่มเติม: ให้โทรศัพท์ส่งสัญญาณเรียกสติ๊กเกอร์ในโหมดล่องหน
+// โค้ด Android เพิ่มเติม
+//   1) smart_tracker/advertise : ให้โทรศัพท์ส่งสัญญาณเรียกสติ๊กเกอร์ในโหมดล่องหน
+//   2) smart_tracker/update    : ติดตั้งแอปเวอร์ชันใหม่ที่โหลดจาก GitHub (Android จะถามยืนยันก่อนเสมอ)
 // ci/patch_android.py จะคัดลอกไฟล์นี้ไปแทน MainActivity.kt ที่ flutter create สร้าง (พร้อมใส่ package ให้)
 
 import android.Manifest
+import android.app.PendingIntent
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.AdvertiseCallback
 import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertiseSettings
+import android.content.Intent
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
+import android.widget.Toast
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 
 class MainActivity : FlutterActivity() {
     private var callback: AdvertiseCallback? = null
@@ -60,5 +69,93 @@ class MainActivity : FlutterActivity() {
                     result.error("PERMISSION", e.message, null)
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "smart_tracker/update")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "cacheDir" -> result.success(cacheDir.absolutePath)
+                    "canInstall" -> result.success(
+                        Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls()
+                    )
+                    "openInstallSettings" -> {
+                        if (Build.VERSION.SDK_INT >= 26) {
+                            startActivity(
+                                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
+                            )
+                        }
+                        result.success(null)
+                    }
+                    "install" -> {
+                        val path = call.argument<String>("path")
+                        if (path == null) {
+                            result.error("ARGUMENT", "ไม่พบไฟล์แอป", null)
+                            return@setMethodCallHandler
+                        }
+                        // เขียนไฟล์ลงตัวติดตั้งในเธรดแยก ไม่ให้หน้าจอค้าง
+                        Thread {
+                            try {
+                                installApk(File(path))
+                                runOnUiThread { result.success(null) }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("INSTALL", e.message ?: e.toString(), null) }
+                            }
+                        }.start()
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    /** ส่งไฟล์ .apk ให้ PackageInstaller ของ Android (วิธีมาตรฐาน ไม่ต้องใช้ FileProvider) */
+    private fun installApk(file: File) {
+        val installer = packageManager.packageInstaller
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+        params.setAppPackageName(packageName)
+        val sessionId = installer.createSession(params)
+        installer.openSession(sessionId).use { session ->
+            file.inputStream().use { input ->
+                session.openWrite("update.apk", 0, file.length()).use { output ->
+                    input.copyTo(output)
+                    session.fsync(output)
+                }
+            }
+            // ผลการติดตั้งจะส่งกลับมาที่ onNewIntent ของหน้านี้
+            val status = Intent(this, MainActivity::class.java).setAction(ACTION_INSTALL_STATUS)
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+            val pending = PendingIntent.getActivity(this, 0, status, flags)
+            session.commit(pending.intentSender)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action != ACTION_INSTALL_STATUS) return
+        val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+        when (status) {
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                // Android ขอให้ผู้ใช้กด "ติดตั้ง" เอง: เปิดหน้ายืนยันของระบบ
+                @Suppress("DEPRECATION")
+                val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+                if (confirm != null) startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            PackageInstaller.STATUS_SUCCESS -> Unit // ระบบจะปิดแอปแล้วเปลี่ยนเป็นตัวใหม่เอง
+            else -> {
+                val message = when (status) {
+                    PackageInstaller.STATUS_FAILURE_ABORTED -> "ยกเลิกการอัปเดตแล้ว"
+                    PackageInstaller.STATUS_FAILURE_CONFLICT ->
+                        "ติดตั้งทับไม่ได้ (ลายเซ็นแอปไม่ตรงกัน) ให้ลบแอปเก่าแล้วติดตั้งตัวใหม่เองครั้งเดียว"
+                    PackageInstaller.STATUS_FAILURE_STORAGE -> "พื้นที่ในเครื่องไม่พอ"
+                    PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> "แอปเวอร์ชันนี้ใช้กับเครื่องนี้ไม่ได้"
+                    else -> "อัปเดตไม่สำเร็จ: " +
+                        (intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "รหัส $status")
+                }
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    companion object {
+        private const val ACTION_INSTALL_STATUS = "com.smarttracker.INSTALL_STATUS"
     }
 }

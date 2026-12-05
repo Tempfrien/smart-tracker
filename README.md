@@ -16,7 +16,8 @@ smart-tracker/
 
 ## 0. ทางลัด: ให้ GitHub สร้างแอปสำเร็จรูป (ไม่ต้องติดตั้งอะไรบนคอม)
 
-1. สมัคร github.com (ฟรี) → กด **New repository** → ตั้งชื่อ `smart-tracker` → เลือก **Private** → Create
+1. สมัคร github.com (ฟรี) → กด **New repository** → ตั้งชื่อ `smart-tracker` → เลือก **Public** → Create
+   (ต้องเป็น Public ปุ่มอัปเดตในแอปถึงจะโหลดเวอร์ชันใหม่ได้)
 2. ในหน้า repository กด **uploading an existing file** → ลากไฟล์และโฟลเดอร์**ทั้งหมดที่อยู่ข้างใน** `smart-tracker`
    (รวมโฟลเดอร์ `.github` ด้วย) ไปวาง → กด **Commit changes**
    - บน Mac โฟลเดอร์ `.github` ถูกซ่อนไว้ กด Cmd+Shift+. ใน Finder เพื่อให้มองเห็นก่อน
@@ -27,8 +28,20 @@ smart-tracker/
    - Mac (M1 ขึ้นไป): `SmartTracker-macOS.zip` → แตกไฟล์ → คลิกขวาที่แอป → **Open**
 5. ถ้า Actions ขึ้นกากบาทสีแดง ให้กดเข้าไปดู คัดลอกข้อความ error มาให้ Claude ช่วยแก้
 
-ทุกครั้งที่แก้โค้ดแล้วอัปโหลดใหม่ GitHub จะสร้างแอปเวอร์ชันใหม่ให้เอง
-(repository แบบ Private ได้เวลา build ฟรีเดือนละ 2,000 นาที เพียงพอสำหรับโครงงานนี้)
+ทุกครั้งที่แก้โค้ดแล้วอัปโหลดใหม่ GitHub จะสร้างแอปเวอร์ชันใหม่ให้เอง (repository แบบ Public build ฟรีไม่จำกัด)
+
+### อัปเดตในแอป (ไม่ต้องโหลดเอง)
+- แอปมือถือ: เปิดแอปแล้วจะมีแถบ "มีแอปเวอร์ชันใหม่" → แตะ → โหลดเสร็จ Android ถามให้กด **ติดตั้ง** อีกครั้ง
+  (ปุ่ม 🔄 มุมขวาบนใช้เช็กเองได้ ครั้งแรก Android จะขอให้อนุญาต "ติดตั้งแอปจากแหล่งนี้")
+- แอปคอม / Simulator บน Windows: มุมล่างขวามีปุ่ม **อัปเดตเลย** → โหลดแล้วปิด-เปิดตัวใหม่เอง
+- แอปเทียบเลข build ของตัวเองกับ Release `build-N` ล่าสุด (GitHub ใส่เลขให้ตอน build)
+- **ต้องตั้ง Secret ครั้งเดียว:** Settings → Secrets and variables → Actions → New repository secret
+  ชื่อ `ANDROID_KEYSTORE_B64` ค่า = ไฟล์กุญแจเซ็นแอป (keystore) แปลงเป็น base64
+  ทุก build จะเซ็นด้วยกุญแจเดียวกัน Android จึงยอมให้ติดตั้งทับตัวเก่า (ถ้าไม่ตั้ง แอปยังใช้ได้แต่อัปเดตทับไม่ได้)
+  สร้างกุญแจเองได้ด้วย: `keytool -genkeypair -keystore release.jks -storetype PKCS12 -alias smarttracker
+  -keyalg RSA -keysize 2048 -validity 10000 -storepass smarttracker -keypass smarttracker -dname "CN=Smart Tracker"`
+  แล้ว `base64 -w0 release.jks` (เก็บไฟล์ไว้ให้ดี ถ้าหายต้องลบแอปแล้วลงใหม่ 1 ครั้ง)
+- เฟิร์มแวร์ micro:bit ไม่ลงในหน้า Releases เพราะไฟล์ .hex มี seed อยู่ข้างใน (Actions แค่ตรวจว่าคอมไพล์ผ่าน)
 
 **แอปคอมพิวเตอร์ทำอะไรได้:** เหมือนแอปมือถือทุกอย่าง ยกเว้นสแกน QR ด้วยกล้อง (ให้คัดลอกรหัสมาวางแทน)
 และปุ่มเรียกสติ๊กเกอร์ในโหมดล่องหน คอมพิวเตอร์ต้องมี Bluetooth (โน้ตบุ๊กส่วนใหญ่มี)

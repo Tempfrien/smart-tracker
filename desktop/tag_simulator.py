@@ -465,6 +465,8 @@ def main() -> None:
     tk.Button(right, text="ทดสอบเสียง", command=on_find).pack(fill="x", pady=2)
     tk.Button(right, text="รีเซ็ตเป็นค่าเริ่มต้น", command=do_reset).pack(fill="x", pady=2)
     tk.Button(right, text="สร้างสติ๊กเกอร์ใบใหม่ (seed ใหม่)", command=do_new).pack(fill="x", pady=2)
+    import updater
+    updater.UpdateBar(root, right, "SmartTag-Simulator.exe").pack(side="bottom", fill="x", pady=(10, 0))
 
     big = tk.Label(left, text="", font=("Segoe UI", 20, "bold"))
     big.pack(anchor="w")

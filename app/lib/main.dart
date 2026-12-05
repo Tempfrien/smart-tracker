@@ -9,6 +9,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' as io;
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -19,6 +20,8 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:pointycastle/export.dart' show AESEngine, KeyParameter;
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'app_update.dart';
 
 // ===================== โปรโตคอล =====================
 const int kCompanyId = 0xFFFF;
@@ -41,6 +44,7 @@ const int roleNone = 0, roleOwner = 1, roleOperator = 2;
 
 // ช่องทางไปโค้ด Android (MainActivity.kt) สำหรับให้โทรศัพท์ส่งสัญญาณเรียกสติ๊กเกอร์
 const _advChannel = MethodChannel('smart_tracker/advertise');
+const _updChannel = MethodChannel('smart_tracker/update');
 
 Uint8List aes128(Uint8List key, Uint8List block) {
   final e = AESEngine()..init(true, KeyParameter(key));
@@ -428,6 +432,81 @@ void toast(BuildContext context, String m) {
   if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
 }
 
+/// อัปเดตแอป: ถามยืนยัน → ดาวน์โหลด .apk จาก GitHub → ให้ Android ติดตั้ง (ผู้ใช้กด "ติดตั้ง" อีกครั้ง)
+Future<void> runAppUpdate(BuildContext context, AppUpdate u) async {
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (c) => AlertDialog(
+      title: Text('อัปเดตเป็น build ${u.build}'),
+      content: Text('ตอนนี้ใช้ build $kBuild · ไฟล์ ${u.sizeText}\n\n'
+          'โหลดเสร็จแล้ว Android จะถามให้กด "ติดตั้ง" อีกครั้ง '
+          'ข้อมูลสติ๊กเกอร์ในแอปไม่หาย'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('ไว้ทีหลัง')),
+        FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('อัปเดต')),
+      ],
+    ),
+  );
+  if (ok != true || !context.mounted) return;
+
+  try {
+    final allowed = await _updChannel.invokeMethod<bool>('canInstall') ?? false;
+    if (!allowed) {
+      if (context.mounted) {
+        toast(context, 'เปิด "อนุญาตจากแหล่งนี้" ให้ Smart Tracker แล้วกลับมากดอัปเดตอีกครั้ง');
+      }
+      await _updChannel.invokeMethod('openInstallSettings');
+      return;
+    }
+  } on MissingPluginException {
+    if (context.mounted) toast(context, 'อัปเดตในแอปทำได้เฉพาะ Android');
+    return;
+  }
+  if (!context.mounted) return;
+
+  final progress = ValueNotifier<double?>(null);
+  final nav = Navigator.of(context);
+  var open = true;
+  void closeDialog() {
+    if (open) {
+      open = false;
+      nav.pop();
+    }
+  }
+
+  unawaited(showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (c) => PopScope(
+      canPop: false,
+      child: AlertDialog(
+        title: const Text('กำลังดาวน์โหลด…'),
+        content: ValueListenableBuilder<double?>(
+          valueListenable: progress,
+          builder: (_, v, __) => Column(mainAxisSize: MainAxisSize.min, children: [
+            LinearProgressIndicator(value: v),
+            const SizedBox(height: 10),
+            Text(v == null ? 'กำลังเชื่อมต่อ…' : '${(v * 100).toStringAsFixed(0)}%'),
+          ]),
+        ),
+      ),
+    ),
+  ).whenComplete(() => open = false));
+
+  try {
+    final dir = await _updChannel.invokeMethod<String>('cacheDir');
+    final file = io.File('$dir/update.apk');
+    await downloadTo(u.url, file, (done, total) => progress.value = total > 0 ? done / total : null);
+    closeDialog();
+    await _updChannel.invokeMethod('install', {'path': file.path});
+  } catch (e) {
+    closeDialog();
+    if (context.mounted) {
+      toast(context, 'อัปเดตไม่สำเร็จ: ${e is PlatformException ? e.message : e}');
+    }
+  }
+}
+
 Future<void> showQr(BuildContext context, String title, String data, String warning) =>
     showDialog(
       context: context,
@@ -455,10 +534,29 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
+  AppUpdate? _update; // มีเวอร์ชันใหม่กว่าที่ใช้อยู่
+
   @override
   void initState() {
     super.initState();
     model.load().then((_) => model.startScan());
+    if (kBuild > 0) _checkUpdate(silent: true); // แอปจาก GitHub: เช็กอัปเดตตอนเปิด
+  }
+
+  Future<void> _checkUpdate({bool silent = false}) async {
+    try {
+      final u = await fetchLatest();
+      if (!mounted) return;
+      setState(() => _update = (u != null && u.isNewer) ? u : null);
+      if (silent) return;
+      if (_update != null) {
+        await runAppUpdate(context, _update!);
+      } else {
+        toast(context, 'ใช้เวอร์ชันล่าสุดแล้ว (build $kBuild)');
+      }
+    } catch (e) {
+      if (!silent && mounted) toast(context, 'เช็กอัปเดตไม่ได้: $e');
+    }
   }
 
   String _status(Tag t) {
@@ -472,23 +570,47 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('สติ๊กเกอร์ของฉัน')),
-        body: ListenableBuilder(
-          listenable: model,
-          builder: (context, _) => model.tags.isEmpty
-              ? const Center(child: Text('กด + เพื่อเพิ่มสติ๊กเกอร์'))
-              : ListView(children: [
-                  for (final t in model.tags)
-                    ListTile(
-                      leading: Icon(t.stealth ? Icons.visibility_off : Icons.sell),
-                      title: Text(t.name),
-                      subtitle: Text('${roleName(t.role)} · ${_status(t)}'),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: () => Navigator.push(
-                          context, MaterialPageRoute(builder: (_) => TagPage(tag: t))),
-                    ),
-                ]),
+        appBar: AppBar(
+          title: const Text('สติ๊กเกอร์ของฉัน'),
+          actions: [
+            IconButton(
+              tooltip: kBuild > 0 ? 'อัปเดตแอป (ตอนนี้ build $kBuild)' : 'อัปเดตแอป',
+              icon: Badge(isLabelVisible: _update != null, child: const Icon(Icons.system_update)),
+              onPressed: () => _update != null ? runAppUpdate(context, _update!) : _checkUpdate(),
+            ),
+          ],
         ),
+        body: Column(children: [
+          if (_update != null)
+            Card(
+              margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+              color: Theme.of(context).colorScheme.tertiaryContainer,
+              child: ListTile(
+                leading: const Icon(Icons.system_update),
+                title: Text('มีแอปเวอร์ชันใหม่ (build ${_update!.build})'),
+                subtitle: Text('ตอนนี้ build $kBuild · แตะเพื่ออัปเดต'),
+                onTap: () => runAppUpdate(context, _update!),
+              ),
+            ),
+          Expanded(
+            child: ListenableBuilder(
+              listenable: model,
+              builder: (context, _) => model.tags.isEmpty
+                  ? const Center(child: Text('กด + เพื่อเพิ่มสติ๊กเกอร์'))
+                  : ListView(children: [
+                      for (final t in model.tags)
+                        ListTile(
+                          leading: Icon(t.stealth ? Icons.visibility_off : Icons.sell),
+                          title: Text(t.name),
+                          subtitle: Text('${roleName(t.role)} · ${_status(t)}'),
+                          trailing: const Icon(Icons.chevron_right),
+                          onTap: () => Navigator.push(
+                              context, MaterialPageRoute(builder: (_) => TagPage(tag: t))),
+                        ),
+                    ]),
+            ),
+          ),
+        ]),
         floatingActionButton: FloatingActionButton(
           tooltip: 'เพิ่มสติ๊กเกอร์',
           onPressed: () =>

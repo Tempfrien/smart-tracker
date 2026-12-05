@@ -1,0 +1,56 @@
+# ตรวจว่าเฟิร์มแวร์ยังคอมไพล์ให้ micro:bit V2 ได้ ทุกครั้งที่แก้โค้ดใน firmware/
+# ไม่ลงไฟล์ .hex ไว้ในหน้า Releases เพราะ repo เป็น Public และไฟล์ .hex มี seed อยู่ข้างใน
+# (ใครโหลดได้ก็จะรู้ seed) ไฟล์สำหรับเครื่องจริงให้สร้าง seed ใหม่แยกต่างหาก
+name: Check micro:bit firmware
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "firmware/**"
+      - ".github/workflows/microbit.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  microbit:
+    name: micro:bit V2 (คอมไพล์ผ่านไหม)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: smart-tracker
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: ติดตั้งเครื่องมือ
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build gperf device-tree-compiler
+          pip install west
+
+      - name: ดาวน์โหลด Zephyr (เฉพาะส่วนที่ใช้)
+        run: |
+          west init -m https://github.com/zephyrproject-rtos/zephyr --mr v3.7.0 zp
+          cd zp
+          west config manifest.project-filter -- '-.*,+cmsis,+hal_nordic,+tinycrypt'
+          west update --narrow -o=--depth=1
+          pip install -r zephyr/scripts/requirements-base.txt
+
+      # ใช้ตัวแปลงโค้ดเฉพาะชิป ARM (เล็ก) แทน docker ที่ใหญ่จนดิสก์เต็ม
+      - name: ติดตั้ง Zephyr SDK (ARM อย่างเดียว)
+        run: |
+          cd ~
+          wget -q https://github.com/zephyrproject-rtos/sdk-ng/releases/download/v0.16.8/zephyr-sdk-0.16.8_linux-x86_64_minimal.tar.xz
+          tar xf zephyr-sdk-0.16.8_linux-x86_64_minimal.tar.xz
+          rm zephyr-sdk-0.16.8_linux-x86_64_minimal.tar.xz
+          cd zephyr-sdk-0.16.8
+          ./setup.sh -t arm-zephyr-eabi -c
+
+      - name: Build
+        run: |
+          cd zp
+          west build -p always -b bbc_microbit_v2 -d build ../smart-tracker/firmware

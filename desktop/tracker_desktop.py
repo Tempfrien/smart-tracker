@@ -20,6 +20,8 @@ from pathlib import Path
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
+import updater
+
 # ===================== โปรโตคอล =====================
 COMPANY_ID = 0xFFFF
 SVC_DATA_UUID = "0000fff0-0000-1000-8000-00805f9b34fb"
@@ -386,8 +388,11 @@ class App:
         self.tree.bind("<<TreeviewSelect>>", lambda _e: self.refresh_panel())
         ttk.Button(left, text="+ เพิ่มสติ๊กเกอร์", command=self.add_tag).pack(anchor="w", pady=(8, 0))
 
-        self.status = ttk.Label(self.root, text=self.tr.status, anchor="w", padding=(12, 4))
-        self.status.pack(fill="x", side="bottom")
+        bottom = ttk.Frame(self.root, padding=(12, 4))
+        bottom.pack(fill="x", side="bottom")
+        self.update_bar = updater.UpdateBar(self.root, bottom, "SmartTracker.exe").pack(side="right")
+        self.status = ttk.Label(bottom, text=self.tr.status, anchor="w")
+        self.status.pack(side="left", fill="x", expand=True)
         self.message = ""
 
     # ---------- ทั่วไป ----------
