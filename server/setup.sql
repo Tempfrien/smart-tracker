@@ -7,6 +7,7 @@
 --   - ใครก็ "เพิ่ม" รายงานได้ แต่ "อ่านทั้งตาราง" ไม่ได้
 --   - เจ้าของเท่านั้นที่คำนวณรหัสของสติ๊กเกอร์ตัวเองได้ (มีกุญแจ) จึงถามหาได้เฉพาะของตัวเอง
 --   - รายงานเก่ากว่า 7 วันถูกลบอัตโนมัติ
+--   - รันซ้ำได้: อัปเดตฐานข้อมูลเดิมโดยไม่ลบรายงานที่มีอยู่
 
 create table if not exists public.reports (
   id          bigint generated always as identity primary key,
@@ -18,6 +19,10 @@ create table if not exists public.reports (
   source      text        not null default 'app' check (source in ('app', 'gateway')),
   created_at  timestamptz not null default now()
 );
+
+-- ความดันอากาศ (hPa) จากบารอมิเตอร์ของมือถือที่ช่วยหา ใช้บอกว่าของอยู่ชั้นไหน (มีหรือไม่มีก็ได้)
+alter table public.reports add column if not exists hpa real
+  check (hpa is null or hpa between 300 and 1100);
 
 create index if not exists reports_rid_hash_time on public.reports (rid_hash, created_at desc);
 create index if not exists reports_time on public.reports (created_at);
@@ -32,18 +37,19 @@ create policy "anyone can report" on public.reports
 
 -- ไม่มีนโยบาย select = อ่านตารางตรง ๆ ไม่ได้เลย
 revoke all on public.reports from anon, authenticated;
-grant insert (rid_hash, lat, lon, acc, rssi, source) on public.reports to anon, authenticated;
+grant insert (rid_hash, lat, lon, acc, rssi, source, hpa) on public.reports to anon, authenticated;
 
 -- เจ้าของถามหาเฉพาะลายนิ้วมือที่ตัวเองคำนวณได้ (ไม่เกิน 50 ค่า ย้อนหลังไม่เกิน 7 วัน)
-create or replace function public.find_reports(hashes text[], since_hours int default 72)
+drop function if exists public.find_reports(text[], int); -- ผลลัพธ์มีคอลัมน์เพิ่ม ต้องลบของเดิมก่อน
+create function public.find_reports(hashes text[], since_hours int default 72)
 returns table (rid_hash text, lat double precision, lon double precision, acc real,
-               rssi smallint, source text, created_at timestamptz)
+               rssi smallint, source text, hpa real, created_at timestamptz)
 language sql
 stable
 security definer
 set search_path = public
 as $$
-  select r.rid_hash, r.lat, r.lon, r.acc, r.rssi, r.source, r.created_at
+  select r.rid_hash, r.lat, r.lon, r.acc, r.rssi, r.source, r.hpa, r.created_at
   from public.reports r
   where r.rid_hash = any (hashes[1:50])
     and r.created_at > now() - make_interval(hours => least(greatest(since_hours, 1), 168))
