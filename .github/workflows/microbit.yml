@@ -38,7 +38,7 @@ jobs:
         run: |
           west init -m https://github.com/zephyrproject-rtos/zephyr --mr v3.7.0 zp
           cd zp
-          west config manifest.project-filter -- '-.*,+cmsis,+hal_nordic'
+          west config manifest.project-filter -- '-.*,+cmsis,+hal_nordic,+tinycrypt'
           west update --narrow -o=--depth=1
           pip install -r zephyr/scripts/requirements-base.txt
 
