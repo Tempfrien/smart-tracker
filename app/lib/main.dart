@@ -23,6 +23,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'app_update.dart';
 import 'locate.dart';
 import 'map_page.dart';
+import 'network.dart';
 
 // ===================== โปรโตคอล =====================
 const int kCompanyId = 0xFFFF;
@@ -139,6 +140,18 @@ class Tag {
   }
 
   Uint8List _block(int epoch, int off) => block16([...be32(epoch), ...be32(off)]);
+
+  /// รหัสหมุนเวียนที่สติ๊กเกอร์อาจใช้ในช่วง [days] วันที่ผ่านมา (ใช้ถามเครือข่ายช่วยหา)
+  List<Uint8List> recentIds({int days = 3}) {
+    if (trackKeyHex.isEmpty) return [];
+    final kId = derive(hexToBytes(trackKeyHex), 0x01);
+    final e = nowUnix() ~/ kRotPeriod;
+    final epochs = <int>{kUnsynced, if (fixed) fixedEpoch, e + 1, for (var d = 0; d < days; d++) e - d};
+    return [
+      for (final ep in epochs)
+        for (final off in [rotOffset, rotOffset + 1]) aes128(kId, _block(ep, off)),
+    ];
+  }
 
   /// จับคู่รหัสหลัก [A7][ver][id16] ด้วยกุญแจติดตาม
   int? matchTrack(List<int> id) {
@@ -263,12 +276,21 @@ class TrackerModel extends ChangeNotifier {
   String? locationProblem; // null = ใช้ตำแหน่งได้
   Timer? _locTimer, _saveTimer;
 
+  // ---------- เครือข่ายช่วยหา ----------
+  bool helpNetwork = true; // ช่วยรายงานสติ๊กเกอร์ของคนอื่นที่ได้ยิน (ปิดได้ในเมนู)
+  final Reporter? _reporter = networkConfigured ? Reporter(ServerApi.fromConfig()) : null;
+  Timer? _flushTimer;
+  final Map<String, List<Sighting>> netSightings = {}; // tag.id → รายงานจากเครือข่าย (เก่า → ใหม่)
+  final Map<String, DateTime> _netFetched = {};
+  String? netError;
+
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
     final raw = p.getString('tags2');
     if (raw != null) {
       tags.addAll((jsonDecode(raw) as List).map((e) => Tag.fromJson(e)));
     }
+    helpNetwork = p.getBool('helpNetwork') ?? true;
     final rawS = p.getString('sightings1');
     if (rawS != null) {
       try {
@@ -347,6 +369,37 @@ class TrackerModel extends ChangeNotifier {
     });
   }
 
+  Future<void> setHelpNetwork(bool v) async {
+    helpNetwork = v;
+    final p = await SharedPreferences.getInstance();
+    await p.setBool('helpNetwork', v);
+    notifyListeners();
+  }
+
+  /// ได้ยินสติ๊กเกอร์ตัวไหนก็ตาม: ใส่คิวรายงานขึ้นเครือข่าย (ไม่รู้ว่าเป็นของใคร)
+  void _report(List<int> rid, int rssi) {
+    final p = phone, rep = _reporter;
+    if (!helpNetwork || p == null || rep == null) return;
+    rep.heard(rid, rssi, p, DateTime.now());
+  }
+
+  /// ถามเครือข่ายว่ามีใครได้ยินสติ๊กเกอร์ของเราที่ไหนบ้าง (ไม่ถามถี่เกินนาทีละครั้ง)
+  Future<void> fetchNetwork(Tag t, {bool force = false}) async {
+    if (!networkConfigured) return;
+    final last = _netFetched[t.id];
+    if (!force && last != null && DateTime.now().difference(last).inSeconds < 60) return;
+    _netFetched[t.id] = DateTime.now();
+    try {
+      final hashes = [for (final id in t.recentIds()) ridHash(id)];
+      final got = await ServerApi.fromConfig().find(hashes);
+      netSightings[t.id] = [for (final r in got.reversed) r.toSighting()];
+      netError = null;
+    } catch (e) {
+      netError = '$e';
+    }
+    notifyListeners();
+  }
+
   void clearSightings(Tag t) {
     sightings.remove(t.id);
     _saveSightingsSoon();
@@ -363,6 +416,7 @@ class TrackerModel extends ChangeNotifier {
   Future<void> startScan() async {
     await FlutterBluePlus.adapterState.where((s) => s == BluetoothAdapterState.on).first;
     _sub ??= FlutterBluePlus.onScanResults.listen(_onResults);
+    _flushTimer ??= Timer.periodic(const Duration(seconds: 30), (_) => _reporter?.flush());
     await FlutterBluePlus.startScan(
       continuousUpdates: true,
       androidScanMode: AndroidScanMode.lowLatency,
@@ -382,6 +436,7 @@ class TrackerModel extends ChangeNotifier {
         }
       }
       if (id == null && svc == null) continue;
+      if (id != null) _report(id, r.rssi);
 
       for (final t in tags) {
         final off = (id != null ? t.matchTrack(id) : null) ?? (svc != null ? t.matchAdmin(svc) : null);
@@ -663,6 +718,20 @@ class _HomePageState extends State<HomePage> {
         appBar: AppBar(
           title: const Text('สติ๊กเกอร์ของฉัน'),
           actions: [
+            if (networkConfigured)
+              ListenableBuilder(
+                listenable: model,
+                builder: (context, _) => PopupMenuButton<String>(
+                  onSelected: (_) => model.setHelpNetwork(!model.helpNetwork),
+                  itemBuilder: (_) => [
+                    CheckedPopupMenuItem(
+                      value: 'help',
+                      checked: model.helpNetwork,
+                      child: const Text('ช่วยหาสติ๊กเกอร์ของคนอื่น'),
+                    ),
+                  ],
+                ),
+              ),
             IconButton(
               tooltip: kBuild > 0 ? 'อัปเดตแอป (ตอนนี้ build $kBuild)' : 'อัปเดตแอป',
               icon: Badge(isLabelVisible: _update != null, child: const Icon(Icons.system_update)),

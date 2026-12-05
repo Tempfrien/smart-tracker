@@ -4,6 +4,7 @@
 //   วงรอบตัวเรา = ระยะที่วัดได้ตอนนี้ (ตามตัวเราไปตลอด) + คลื่นเรดาร์กระเพื่อม
 //   จุดสีน้ำเงิน = ตำแหน่งของโทรศัพท์
 
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -12,6 +13,7 @@ import 'package:latlong2/latlong.dart';
 
 import 'locate.dart';
 import 'main.dart' show Tag, estDistance, fmtDist, model;
+import 'network.dart' show networkConfigured;
 
 class MapPage extends StatefulWidget {
   const MapPage({super.key, required this.tag});
@@ -26,6 +28,7 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
       AnimationController(vsync: this, duration: const Duration(seconds: 2))..repeat();
   bool _ready = false; // แผนที่พร้อมให้สั่งเลื่อนแล้ว
   bool _centered = false; // เลื่อนไปหาสติ๊กเกอร์ครั้งแรกแล้ว
+  Timer? _netTimer; // ถามเครือข่ายช่วยหาทุก 1 นาทีระหว่างเปิดหน้านี้
 
   Tag get t => widget.tag;
 
@@ -33,10 +36,13 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
   void initState() {
     super.initState();
     model.startLocation();
+    model.fetchNetwork(t, force: true);
+    _netTimer = Timer.periodic(const Duration(minutes: 1), (_) => model.fetchNetwork(t));
   }
 
   @override
   void dispose() {
+    _netTimer?.cancel();
     _pulse.dispose();
     _map.dispose();
     super.dispose();
@@ -85,7 +91,7 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
             heroTag: 'map_tag',
             tooltip: 'ไปที่สติ๊กเกอร์',
             onPressed: () {
-              final a = estimateArea(model.sightings[t.id] ?? const []);
+              final a = estimateArea(_allSightings());
               if (a != null) _goTo(LatLng(a.lat, a.lon), zoomForRadius(a.radius));
             },
             child: const Icon(Icons.sell),
@@ -98,8 +104,15 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
         Text(value, style: Theme.of(context).textTheme.headlineSmall),
       ]);
 
+  /// จุดที่เราได้ยินเอง + รายงานจากเครือข่าย เรียงตามเวลา
+  List<Sighting> _allSightings() => [
+        ...?model.sightings[t.id],
+        ...?model.netSightings[t.id],
+      ]..sort((a, b) => a.at.compareTo(b.at));
+
   Widget _body(BuildContext context) {
-    final list = model.sightings[t.id] ?? const <Sighting>[];
+    final list = _allSightings();
+    final net = model.netSightings[t.id] ?? const <Sighting>[];
     final area = estimateArea(list);
     final phone = model.phone;
     final s = model.seen[t.id];
@@ -220,6 +233,17 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
                             : '—'),
                 _stat(context, 'วงค้นหา', area != null ? fmtDist(area.radius) : '—'),
               ]),
+              if (net.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text('📡 เครือข่ายช่วยหาเจอล่าสุด ${agoText(net.last.at)} (${net.length} ครั้ง)',
+                      style: Theme.of(context).textTheme.bodySmall),
+                )
+              else if (networkConfigured && model.netError != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text('ต่อเครือข่ายช่วยหาไม่ได้', style: Theme.of(context).textTheme.bodySmall),
+                ),
               if (model.locationProblem != null)
                 TextButton(
                   onPressed: model.startLocation,
