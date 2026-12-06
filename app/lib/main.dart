@@ -574,7 +574,8 @@ class TrackerModel extends ChangeNotifier {
       if (lostAt != null && got.isNotEmpty) {
         final r = got.first; // ใหม่สุด
         final old = t.foundAt;
-        if (r.at.isAfter(lostAt) && (old == null || r.at.isAfter(old))) {
+        // เผื่อ 2 นาที: รายงานที่ได้ยินก่อนกดแจ้งหายแต่ส่งขึ้นเซิร์ฟเวอร์ช้า ไม่นับ
+        if (r.at.isAfter(lostAt.add(const Duration(minutes: 2))) && (old == null || r.at.isAfter(old))) {
           _setFound(t, r.lat, r.lon, r.at, 'net');
           final key = 'net:${t.id}';
           final last = _lostNotified[key];
@@ -624,18 +625,52 @@ class TrackerModel extends ChangeNotifier {
     await FlutterBluePlus.adapterState.where((s) => s == BluetoothAdapterState.on).first;
     _sub ??= FlutterBluePlus.onScanResults.listen(_onResults);
     _flushTimer ??= Timer.periodic(const Duration(seconds: 30), (_) => _reporter?.flush());
+    // เปิดแอปอยู่: สแกนไม่กรอง ได้ยินทุกสัญญาณต่อเนื่อง (ระยะอัปเดตตลอด)
+    // แอปอยู่เบื้องหลัง + มีของหาย: ต้องใช้ตัวกรอง ไม่งั้น Android หยุดสแกนตอนปิดจอ
+    //   แต่ตัวกรองทำให้มือถือหลายรุ่นส่งผลชิ้นเดิมแค่ครั้งแรก จึงเริ่มสแกนใหม่ทุก 2 นาที (ดู setBackground)
+    _scanFiltered = _background && lostTags.isNotEmpty;
     await FlutterBluePlus.startScan(
-      // ตัวกรอง: Android สแกนต่อได้ตอนปิดจอ (ไม่มีตัวกรอง = หยุดสแกนเมื่อปิดจอ)
-      withMsd: [MsdFilter(kCompanyId)],
-      withServiceData: [ServiceDataFilter(Guid(kSvcData16))],
+      withMsd: _scanFiltered ? [MsdFilter(kCompanyId)] : [],
+      withServiceData: _scanFiltered ? [ServiceDataFilter(Guid(kSvcData16))] : [],
       continuousUpdates: true,
       androidScanMode: AndroidScanMode.lowLatency,
     );
   }
 
+  bool _background = false, _scanFiltered = false;
+  Timer? _bgRestart;
+  final Map<String, DateTime> _lastAdv = {}; // เวลาสัญญาณล่าสุดของแต่ละอุปกรณ์ (กันนับผลเก่าซ้ำ)
+
+  /// แอปไปเบื้องหลัง / กลับมาหน้าจอ
+  Future<void> setBackground(bool bg) async {
+    if (bg == _background) return;
+    _background = bg;
+    _bgRestart?.cancel();
+    _bgRestart = null;
+    final want = bg && lostTags.isNotEmpty;
+    if (want != _scanFiltered && !_paused) await _restartScan();
+    if (want) {
+      _bgRestart = Timer.periodic(const Duration(minutes: 2), (_) {
+        if (!_paused) _restartScan();
+      });
+    }
+  }
+
+  Future<void> _restartScan() async {
+    try {
+      await FlutterBluePlus.stopScan();
+      await startScan();
+    } catch (_) {}
+  }
+
   void _onResults(List<ScanResult> results) {
     var changed = false;
     for (final r in results) {
+      // รายการผลสแกนสะสมของเก่าไว้ด้วย: ข้ามผลที่เคยนับแล้ว ไม่งั้นของที่หลุดระยะไปแล้วจะดูเหมือนยังได้ยินอยู่
+      final dev = r.device.remoteId.str;
+      final prev = _lastAdv[dev];
+      if (prev != null && !r.timeStamp.isAfter(prev)) continue;
+      _lastAdv[dev] = r.timeStamp;
       final ad = r.advertisementData;
       final m = ad.manufacturerData[kCompanyId];
       final id = (m != null && m.length >= 18 && m[0] == kMagicAdv) ? m.sublist(2, 18) : null;
@@ -646,23 +681,24 @@ class TrackerModel extends ChangeNotifier {
         }
       }
       if (id == null && svc == null) continue;
-      if (id != null) _report(id, r.rssi);
 
+      var mine = false;
       for (final t in tags) {
         final off = (id != null ? t.matchTrack(id) : null) ?? (svc != null ? t.matchAdmin(svc) : null);
         if (off == null) continue;
+        mine = true;
         if (off != t.rotOffset) {
           t.rotOffset = off;
           save();
         }
         final s = seen[t.id];
         if (s == null) {
-          seen[t.id] = Seen(r.device, r.rssi.toDouble(), DateTime.now(), r.advertisementData.connectable);
+          seen[t.id] = Seen(r.device, r.rssi.toDouble(), r.timeStamp, r.advertisementData.connectable);
         } else {
           s.device = r.device;
           s.connectable = r.advertisementData.connectable;
           s.add(r.rssi);
-          s.at = DateTime.now();
+          s.at = r.timeStamp;
         }
         _recordSighting(t, seen[t.id]!);
         if (t.isLost) _onLostSeen(t, seen[t.id]!);
@@ -673,6 +709,8 @@ class TrackerModel extends ChangeNotifier {
           exec(t, []).whenComplete(() => _syncing.remove(t.id)).ignore();
         }
       }
+      // ช่วยหาเฉพาะของคนอื่น: ของเราเองไม่ต้องส่ง (ไม่งั้นแอปจะนึกว่า "มีคนช่วยเจอ")
+      if (id != null && !mine) _report(id, r.rssi);
     }
     if (changed && !_paused) notifyListeners();
   }
@@ -924,7 +962,7 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   AppUpdate? _update; // มีเวอร์ชันใหม่กว่าที่ใช้อยู่
 
   @override
@@ -932,6 +970,7 @@ class _HomePageState extends State<HomePage> {
     super.initState();
     // ขอสิทธิ์ Bluetooth ก่อน แล้วค่อยขอตำแหน่ง (Android ถามได้ทีละเรื่อง)
     model.addListener(_maybeOpenTag);
+    WidgetsBinding.instance.addObserver(this);
     model.load().then((_) {
       model.takeOpenTag(); // เปิดแอปจากการแจ้งเตือน "เจอของที่หาย"
       model.syncLostWatch();
@@ -943,7 +982,14 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     model.removeListener(_maybeOpenTag);
+    WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) model.setBackground(true);
+    if (state == AppLifecycleState.resumed) model.setBackground(false);
   }
 
   /// แตะการแจ้งเตือน → เปิดแผนที่ของชิ้นนั้น (เห็นหมุดจุดที่เจอ)
@@ -1139,7 +1185,7 @@ class AddTagPage extends StatefulWidget {
 class _AddTagPageState extends State<AddTagPage> {
   final _name = TextEditingController(text: 'กระเป๋า');
   final _code = TextEditingController();
-  String _emoji = '🎒';
+  String _emoji = ''; // '' = เดาจากชื่อ
 
   Future<void> _scanQr() async {
     final v = await Navigator.push<String>(
@@ -1175,11 +1221,18 @@ class _AddTagPageState extends State<AddTagPage> {
   Widget build(BuildContext context) => Scaffold(
         appBar: cuteAppBar(title: const Text('เพิ่มสติ๊กเกอร์')),
         body: ListView(padding: const EdgeInsets.all(16), children: [
-          TextField(controller: _name, decoration: const InputDecoration(labelText: 'ชื่อ')),
+          TextField(
+            controller: _name,
+            decoration: const InputDecoration(labelText: 'ชื่อ'),
+            onChanged: (_) => setState(() {}),
+          ),
           const SizedBox(height: 12),
           const Text('เลือกไอคอน', style: TextStyle(color: kInkSoft)),
           const SizedBox(height: 6),
-          EmojiPicker(value: _emoji, onChanged: (e) => setState(() => _emoji = e)),
+          EmojiPicker(
+            value: _emoji.isEmpty ? guessEmoji(_name.text) : _emoji,
+            onChanged: (e) => setState(() => _emoji = e),
+          ),
           const SizedBox(height: 12),
           TextField(
             controller: _code,
