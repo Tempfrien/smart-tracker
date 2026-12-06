@@ -27,7 +27,14 @@ PERMISSIONS = [
     '<uses-permission android:name="android.permission.CAMERA"/>',
     '<uses-permission android:name="android.permission.INTERNET"/>',                  # เช็ก/โหลดอัปเดต
     '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>',  # ติดตั้งอัปเดต
+    '<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>',          # แจ้งเตือนเจอของที่หาย
+    '<uses-permission android:name="android.permission.VIBRATE"/>',                     # แจ้งเตือนแบบสั่น
+    '<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>',          # โหมดของหาย: ทำงานเบื้องหลัง
+    '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION"/>',
 ]
+
+# บริการเบื้องหลังของโหมดของหาย (คลาสอยู่ใน ci/MainActivity.kt.in)
+SERVICE = '<service android:name=".LostWatchService" android:exported="false" android:foregroundServiceType="location"/>'
 
 # กุญแจเซ็นแอป: build.yml ถอดจาก Secret ANDROID_KEYSTORE_B64 แล้วบอกตำแหน่งผ่านตัวแปร TRK_KEYSTORE
 # ถ้าไม่มี Secret จะใช้กุญแจ debug ที่สุ่มใหม่ทุก build (แอปยังใช้ได้ แต่อัปเดตทับกันไม่ได้)
@@ -67,6 +74,8 @@ def patch_manifest() -> None:
         block = "".join(f"    {p}\n" for p in missing)
         text = re.sub(r"(\n\s*<application)", "\n" + block.rstrip("\n") + r"\1", text, count=1)
     text = re.sub(r'android:label="[^"]*"', 'android:label="Smart Tracker"', text, count=1)
+    if "LostWatchService" not in text:
+        text = text.replace("</application>", f"    {SERVICE}\n    </application>", 1)
     path.write_text(text, encoding="utf-8")
     print("patched", path)
 

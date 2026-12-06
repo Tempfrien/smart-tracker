@@ -2,10 +2,18 @@
 //   1) smart_tracker/advertise : ให้โทรศัพท์ส่งสัญญาณเรียกสติ๊กเกอร์ในโหมดล่องหน
 //   2) smart_tracker/update    : ติดตั้งแอปเวอร์ชันใหม่ที่โหลดจาก GitHub (Android จะถามยืนยันก่อนเสมอ)
 //   3) smart_tracker/location  : ตำแหน่ง GPS + ความดันอากาศ (บารอมิเตอร์ ใช้บอกชั้น) ของโทรศัพท์
+//   4) smart_tracker/lost      : โหมดของหาย: ให้แอปทำงานต่อเบื้องหลัง + แจ้งเตือนเมื่อเจอของ
 // ci/patch_android.py จะคัดลอกไฟล์นี้ไปแทน MainActivity.kt ที่ flutter create สร้าง (พร้อมใส่ package ให้)
 
 import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.pm.ServiceInfo
+import android.os.IBinder
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.AdvertiseCallback
 import android.bluetooth.le.AdvertiseData
@@ -17,6 +25,13 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import java.util.Locale
+import android.media.ToneGenerator
+import android.os.Handler
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -34,6 +49,11 @@ import java.io.File
 
 class MainActivity : FlutterActivity() {
     private var callback: AdvertiseCallback? = null
+
+    // โหมดของหาย: ระหว่างตามหา ไม่หยุดรับตำแหน่งตอนแอปไปอยู่เบื้องหลัง
+    private var keepAwake = false
+    private var openTag: String? = null // แตะการแจ้งเตือน → ให้ Flutter เปิดแผนที่ของชิ้นนั้น
+    private var lostChannel: MethodChannel? = null
 
     // ตำแหน่งโทรศัพท์: เปิดรับเฉพาะตอนแอปอยู่บนจอ (onStart/onStop) เพื่อประหยัดแบต
     private var wantLocation = false
@@ -156,6 +176,57 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+        lostChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "smart_tracker/lost").also { ch ->
+            ch.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "watch" -> {
+                        val on = call.argument<Boolean>("on") == true
+                        keepAwake = on
+                        val svc = Intent(this, LostWatchService::class.java)
+                        if (on) {
+                            svc.putExtra("text", call.argument<String>("text") ?: "")
+                            try {
+                                if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc) else startService(svc)
+                                result.success(true)
+                            } catch (e: Exception) {
+                                result.error("SERVICE", e.message ?: "เริ่มทำงานเบื้องหลังไม่ได้", null)
+                            }
+                        } else {
+                            stopService(svc)
+                            result.success(false)
+                        }
+                    }
+                    "notify" -> {
+                        val tag = call.argument<String>("tag")?.ifEmpty { null }
+                        val mode = call.argument<String>("mode") ?: "sound"
+                        val n = buildNotification(
+                            this, foundChannel(mode),
+                            call.argument<String>("title") ?: "", call.argument<String>("body") ?: "",
+                            tag, false, mode
+                        )
+                        if (mode == "beep") beep()
+                        if (mode == "voice") chimeAndSpeak(applicationContext, call.argument<String>("speak") ?: "")
+                        (getSystemService(NOTIFICATION_SERVICE) as NotificationManager)
+                            .notify(call.argument<Int>("id") ?: 2, n)
+                        result.success(null)
+                    }
+                    "askNotify" -> {
+                        if (Build.VERSION.SDK_INT >= 33 &&
+                            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 9)
+                        }
+                        result.success(null)
+                    }
+                    "takeOpenTag" -> {
+                        result.success(openTag)
+                        openTag = null
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
+
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "smart_tracker/update")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -250,8 +321,13 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onStop() {
-        stopLocationUpdates()
+        if (!keepAwake) stopLocationUpdates() // โหมดของหาย: รับตำแหน่งต่อเพื่อปักหมุดตอนเจอ
         super.onStop()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        intent?.getStringExtra(EXTRA_OPEN_TAG)?.let { openTag = it }
     }
 
     /** ส่งไฟล์ .apk ให้ PackageInstaller ของ Android (วิธีมาตรฐาน ไม่ต้องใช้ FileProvider) */
@@ -278,6 +354,10 @@ class MainActivity : FlutterActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        intent.getStringExtra(EXTRA_OPEN_TAG)?.let { tag ->
+            lostChannel?.invokeMethod("openTag", tag)
+            return
+        }
         if (intent.action != ACTION_INSTALL_STATUS) return
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         when (status) {
@@ -305,5 +385,158 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val ACTION_INSTALL_STATUS = "com.smarttracker.INSTALL_STATUS"
+        const val EXTRA_OPEN_TAG = "openTag"
+    }
+}
+
+// ---------- โหมดของหาย ----------
+const val WATCH_CHANNEL = "lost_watch"
+const val FOUND_CHANNEL = "lost_found"
+val VIBRATE_PATTERN = longArrayOf(0, 400, 200, 400, 200, 400)
+
+/** แบบแจ้งเตือนที่ผู้ใช้เลือก: sound = เสียงปกติ, vibrate = สั่น, beep = ตี๊ดๆ, silent = ขึ้นข้อความอย่างเดียว
+ *  Android 8+ ผูกเสียง/สั่นไว้กับช่องแจ้งเตือน (แก้ทีหลังไม่ได้) จึงแยกช่องตามแบบ */
+fun foundChannel(mode: String) = when (mode) {
+    "vibrate" -> "lost_found_vibrate"
+    "beep" -> "lost_found_beep"
+    "silent", "voice" -> "lost_found_silent" // voice: แอปเล่นเสียงตรื้ด + พูดเอง
+    else -> FOUND_CHANNEL
+}
+
+private var tts: TextToSpeech? = null
+
+/** ตรื้ด แล้วพูดเป็นภาษาไทย (ใช้เสียงอ่านของมือถือ ดังตามระดับเสียงแจ้งเตือน)
+ *  เครื่องที่ไม่มีเสียงภาษาไทย: ตี๊ดๆ แทน */
+fun chimeAndSpeak(ctx: Context, text: String) {
+    try {
+        ToneGenerator(AudioManager.STREAM_NOTIFICATION, 100).let { tg ->
+            tg.startTone(ToneGenerator.TONE_PROP_ACK, 350)
+            Handler(Looper.getMainLooper()).postDelayed({ tg.release() }, 600L)
+        }
+    } catch (e: Exception) {
+    }
+    if (text.isEmpty()) return
+    tts?.shutdown()
+    var engine: TextToSpeech? = null
+    engine = TextToSpeech(ctx) { status ->
+        val e = engine ?: return@TextToSpeech
+        val lang = if (status == TextToSpeech.SUCCESS) e.setLanguage(Locale("th", "TH")) else TextToSpeech.LANG_NOT_SUPPORTED
+        if (lang == TextToSpeech.LANG_MISSING_DATA || lang == TextToSpeech.LANG_NOT_SUPPORTED) {
+            e.shutdown()
+            beep()
+            return@TextToSpeech
+        }
+        e.setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+        )
+        e.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {}
+            override fun onDone(utteranceId: String?) {
+                Handler(Looper.getMainLooper()).post { e.shutdown(); if (tts === e) tts = null }
+            }
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) {
+                Handler(Looper.getMainLooper()).post { e.shutdown(); if (tts === e) tts = null }
+            }
+        })
+        // รอเสียงตรื้ดจบก่อนค่อยพูด
+        Handler(Looper.getMainLooper()).postDelayed({ e.speak(text, TextToSpeech.QUEUE_FLUSH, null, "lost") }, 500L)
+    }
+    tts = engine
+}
+
+/** ตี๊ดๆ 6 ครั้ง (เสียงตามระดับเสียงแจ้งเตือนของมือถือ) */
+fun beep() {
+    val tg = try {
+        ToneGenerator(AudioManager.STREAM_NOTIFICATION, 100)
+    } catch (e: Exception) {
+        return
+    }
+    val h = Handler(Looper.getMainLooper())
+    for (i in 0 until 6) h.postDelayed({ tg.startTone(ToneGenerator.TONE_PROP_BEEP, 150) }, i * 300L)
+    h.postDelayed({ tg.release() }, 2200L)
+}
+const val WATCH_ID = 1
+
+fun ensureChannels(ctx: Context) {
+    if (Build.VERSION.SDK_INT < 26) return
+    val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    nm.createNotificationChannel(
+        NotificationChannel(WATCH_CHANNEL, "กำลังตามหาของที่หาย", NotificationManager.IMPORTANCE_LOW)
+    )
+    nm.createNotificationChannel(
+        NotificationChannel(FOUND_CHANNEL, "เจอของที่หาย (เสียง)", NotificationManager.IMPORTANCE_HIGH)
+    )
+    nm.createNotificationChannel(
+        NotificationChannel("lost_found_vibrate", "เจอของที่หาย (สั่น)", NotificationManager.IMPORTANCE_HIGH).apply {
+            setSound(null, null)
+            enableVibration(true)
+            vibrationPattern = VIBRATE_PATTERN
+        }
+    )
+    nm.createNotificationChannel(
+        NotificationChannel("lost_found_beep", "เจอของที่หาย (ตี๊ดๆ)", NotificationManager.IMPORTANCE_HIGH).apply {
+            setSound(null, null) // แอปเล่นเสียงตี๊ดๆ เอง
+            enableVibration(false)
+        }
+    )
+    nm.createNotificationChannel(
+        NotificationChannel("lost_found_silent", "เจอของที่หาย (เงียบ)", NotificationManager.IMPORTANCE_HIGH).apply {
+            setSound(null, null)
+            enableVibration(false)
+        }
+    )
+}
+
+fun buildNotification(
+    ctx: Context, channel: String, title: String, body: String, openTag: String?, ongoing: Boolean,
+    mode: String = "silent"
+): Notification {
+    ensureChannels(ctx)
+    val open = Intent(ctx, MainActivity::class.java)
+        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+    if (openTag != null) open.putExtra(MainActivity.EXTRA_OPEN_TAG, openTag)
+    val pi = PendingIntent.getActivity(
+        ctx, openTag?.hashCode() ?: 0, open,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
+    val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(ctx, channel)
+    else @Suppress("DEPRECATION") Notification.Builder(ctx)
+    b.setSmallIcon(ctx.applicationInfo.icon)
+        .setContentTitle(title)
+        .setContentText(body)
+        .setStyle(Notification.BigTextStyle().bigText(body))
+        .setContentIntent(pi)
+        .setOngoing(ongoing)
+        .setAutoCancel(!ongoing)
+    if (Build.VERSION.SDK_INT < 26 && !ongoing) {
+        @Suppress("DEPRECATION")
+        b.setPriority(Notification.PRIORITY_HIGH)
+        @Suppress("DEPRECATION")
+        when (mode) {
+            "sound" -> b.setDefaults(Notification.DEFAULT_ALL)
+            "vibrate" -> b.setVibrate(VIBRATE_PATTERN)
+        }
+    }
+    return b.build()
+}
+
+/** บริการเบื้องหลัง: ให้แอปสแกนหาของที่หายต่อได้แม้ปิดจอ (Android บังคับให้มีแจ้งเตือนค้างไว้) */
+class LostWatchService : Service() {
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val text = intent?.getStringExtra("text")?.takeIf { it.isNotEmpty() } ?: "กำลังตามหาของที่หาย"
+        val n = buildNotification(this, WATCH_CHANNEL, "โหมดของหาย 🆘", "$text\nเดินผ่านเมื่อไหร่จะแจ้งเตือนทันที", null, true)
+        try {
+            if (Build.VERSION.SDK_INT >= 29) startForeground(WATCH_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+            else startForeground(WATCH_ID, n)
+        } catch (e: Exception) {
+            stopSelf() // ยังไม่ได้อนุญาตตำแหน่ง: ทำงานต่อได้เฉพาะตอนเปิดแอป
+        }
+        return START_NOT_STICKY
     }
 }
