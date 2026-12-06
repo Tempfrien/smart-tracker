@@ -9,7 +9,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  flutter_blue_plus: ">=1.32.0 <1.35.0"  # สแกน BLE + เชื่อมต่อ
+  flutter_blue_plus: ">=1.34.0 <1.35.0"  # สแกน BLE + เชื่อมต่อ (1.34 แก้ตัวกรอง service data บน Android)
   mobile_scanner: ^5.2.3                  # สแกน QR
   pointycastle: ^3.9.1                    # AES-128
   qr_flutter: ^4.1.0                      # แสดง QR เชิญ Member/Operator
