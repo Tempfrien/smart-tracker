@@ -175,6 +175,9 @@ double zoomForRadius(double radius) {
 }
 
 /// "เมื่อสักครู่" / "5 นาทีก่อน" / "2 ชม. ก่อน" / "3 วันก่อน"
+/// เวลาแบบ 15:42
+String clockText(DateTime t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+
 String agoText(DateTime t, [DateTime? now]) {
   final d = (now ?? DateTime.now()).difference(t);
   if (d.inSeconds < 60) return 'เมื่อสักครู่';

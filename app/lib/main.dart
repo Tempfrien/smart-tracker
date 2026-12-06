@@ -49,6 +49,7 @@ const int roleNone = 0, roleOwner = 1, roleOperator = 2;
 // ช่องทางไปโค้ด Android (MainActivity.kt) สำหรับให้โทรศัพท์ส่งสัญญาณเรียกสติ๊กเกอร์
 const _updChannel = MethodChannel('smart_tracker/update');
 const _locChannel = MethodChannel('smart_tracker/location');
+const _lostChannel = MethodChannel('smart_tracker/lost');
 
 Uint8List aes128(Uint8List key, Uint8List block) {
   final e = AESEngine()..init(true, KeyParameter(key));
@@ -108,6 +109,11 @@ class Tag {
     this.stealth = false,
     this.txAt1m = -59,
     this.emoji = '',
+    this.lostSince,
+    this.foundLat,
+    this.foundLon,
+    this.foundAt,
+    this.foundBy = '',
   })  : slotRoles = slotRoles ?? List.filled(kMaxAdmins, 0),
         opNames = opNames ?? {},
         opKeys = opKeys ?? {};
@@ -128,6 +134,13 @@ class Tag {
   bool stealth;
   double txAt1m;
   String emoji; // อีโมจิที่เลือกเอง ('' = เดาจากชื่อ)
+  // โหมดของหาย: กดแจ้งหายไว้ → เดินเข้าระยะเมื่อไหร่ แจ้งเตือน + ปักหมุดจุดที่เจอ
+  DateTime? lostSince;
+  double? foundLat, foundLon;
+  DateTime? foundAt;
+  String foundBy; // me = มือถือเราเจอเอง, net = มือถือคนอื่นในเครือข่ายเจอ
+
+  bool get isLost => lostSince != null;
 
   String get icon => emoji.isNotEmpty ? emoji : guessEmoji(name);
 
@@ -210,6 +223,8 @@ class Tag {
         'stealth': stealth,
         'tx': txAt1m,
         'em': emoji,
+        if (lostSince != null) 'lost': lostSince!.millisecondsSinceEpoch,
+        if (foundAt != null) 'fp': [foundLat, foundLon, foundAt!.millisecondsSinceEpoch, foundBy],
       };
 
   factory Tag.fromJson(Map<String, dynamic> j) => Tag(
@@ -229,6 +244,11 @@ class Tag {
         stealth: j['stealth'] ?? false,
         txAt1m: (j['tx'] ?? -59).toDouble(),
         emoji: j['em'] ?? '',
+        lostSince: j['lost'] == null ? null : DateTime.fromMillisecondsSinceEpoch(j['lost']),
+        foundLat: (j['fp'] as List?)?[0]?.toDouble(),
+        foundLon: (j['fp'] as List?)?[1]?.toDouble(),
+        foundAt: j['fp'] == null ? null : DateTime.fromMillisecondsSinceEpoch((j['fp'] as List)[2]),
+        foundBy: (j['fp'] as List?)?[3] ?? '',
       );
 }
 
@@ -295,6 +315,148 @@ class TrackerModel extends ChangeNotifier {
   final Map<String, NetReport> netFloorRef = {};
   final BuildingCheck _buildings = BuildingCheck();
 
+  // ---------- โหมดของหาย ----------
+  final Map<String, DateTime> _lostNotified = {}; // กันแจ้งเตือนซ้ำถี่ (ชิ้นละ 10 นาที)
+  Timer? _lostNetTimer;
+  String? openTagRequest; // แตะการแจ้งเตือน → เปิดแผนที่ของชิ้นนี้
+  String? lostProblem; // ทำงานเบื้องหลังไม่ได้ (เช่น ยังไม่อนุญาตตำแหน่ง)
+  String alertMode = 'voice'; // แบบแจ้งเตือนตอนเจอ: voice | sound | vibrate | beep | silent
+
+  Future<void> setAlertMode(String m) async {
+    alertMode = m;
+    final p = await SharedPreferences.getInstance();
+    await p.setString('alertMode', m);
+    notifyListeners();
+  }
+
+  /// ลองแจ้งเตือนแบบที่เลือก
+  Future<void> testAlert() async {
+    try {
+      await _lostChannel.invokeMethod('askNotify');
+      await _lostChannel.invokeMethod('notify', {
+        'id': 99,
+        'title': 'ทดสอบแจ้งเตือน 🔔',
+        'body': 'พบ🎒 กระเป๋าของคุณอยู่ในบริเวณนี้ (ตัวอย่าง)',
+        'tag': '',
+        'mode': alertMode,
+        'speak': 'พบกระเป๋าของคุณอยู่ในบริเวณนี้',
+      });
+    } catch (_) {}
+  }
+
+  List<Tag> get lostTags => [for (final t in tags) if (t.isLost) t];
+
+  /// กด "แจ้งของหาย" / "เจอแล้ว"
+  Future<void> setLost(Tag t, bool lost) async {
+    if (lost) {
+      t.lostSince = DateTime.now();
+      t.foundAt = t.foundLat = t.foundLon = null;
+      t.foundBy = '';
+      final s = seen[t.id];
+      if (s != null && DateTime.now().difference(s.at).inSeconds < 30) {
+        _lostNotified[t.id] = DateTime.now(); // อยู่ใกล้ ๆ อยู่แล้ว: ไม่ต้องเตือนทันที
+      } else {
+        _lostNotified.remove(t.id);
+      }
+      try {
+        await _lostChannel.invokeMethod('askNotify'); // Android 13+ ต้องขออนุญาตแจ้งเตือน
+      } catch (_) {}
+    } else {
+      t.lostSince = null;
+      _lostNotified.remove(t.id);
+    }
+    await save();
+    await syncLostWatch();
+  }
+
+  /// เปิด/ปิดการทำงานเบื้องหลังตามว่ามีของหายอยู่ไหม
+  Future<void> syncLostWatch() async {
+    final lost = lostTags;
+    try {
+      await _lostChannel.invokeMethod('watch', {
+        'on': lost.isNotEmpty,
+        'text': 'กำลังตามหา: ${lost.map((t) => t.name).join(', ')}',
+      });
+      lostProblem = null;
+    } on PlatformException catch (e) {
+      lostProblem = 'ตามหาเบื้องหลังไม่ได้ (${e.message}) แอปจะเตือนเฉพาะตอนเปิดไว้';
+    } on MissingPluginException {
+      // เครื่องที่ไม่ใช่ Android
+    }
+    if (lost.isEmpty) {
+      _lostNetTimer?.cancel();
+      _lostNetTimer = null;
+    } else {
+      _lostNetTimer ??= Timer.periodic(const Duration(minutes: 2), (_) {
+        for (final t in lostTags) {
+          fetchNetwork(t);
+        }
+      });
+      for (final t in lost) {
+        fetchNetwork(t);
+      }
+    }
+    notifyListeners();
+  }
+
+  /// แตะการแจ้งเตือนตอนแอปปิดอยู่: ถามว่าให้เปิดชิ้นไหน
+  Future<void> takeOpenTag() async {
+    _lostChannel.setMethodCallHandler((call) async {
+      if (call.method == 'openTag') {
+        openTagRequest = call.arguments as String?;
+        notifyListeners();
+      }
+    });
+    try {
+      final id = await _lostChannel.invokeMethod<String>('takeOpenTag');
+      if (id != null) {
+        openTagRequest = id;
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  void _setFound(Tag t, double lat, double lon, DateTime at, String by) {
+    final old = t.foundAt;
+    // เพิ่งปักไว้ที่เดิม: ไม่ต้องบันทึกซ้ำทุกครั้งที่ได้ยิน
+    if (old != null &&
+        at.difference(old).inSeconds < 30 &&
+        metersBetween(t.foundLat!, t.foundLon!, lat, lon) < 3) {
+      return;
+    }
+    t.foundLat = lat;
+    t.foundLon = lon;
+    t.foundAt = at;
+    t.foundBy = by;
+    save();
+  }
+
+  /// ได้ยินของที่แจ้งหายไว้: ปักหมุดตรงที่เราอยู่ + แจ้งเตือน
+  void _onLostSeen(Tag t, Seen s) {
+    final now = DateTime.now();
+    final p = phone;
+    if (p != null && now.difference(p.at).inSeconds <= 60) _setFound(t, p.lat, p.lon, now, 'me');
+    final last = _lostNotified[t.id];
+    if (last != null && now.difference(last).inMinutes < 10) return;
+    _lostNotified[t.id] = now;
+    _notify(t, 'เจอของที่หายแล้ว 🎉',
+        'พบ${t.icon} ${t.name}ของคุณอยู่ในบริเวณนี้ (ห่างประมาณ ${fmtDist(estDistance(s.rssi, t.txAt1m))}) แตะเพื่อดูหมุดบนแผนที่',
+        'พบ${t.name}ของคุณอยู่ในบริเวณนี้');
+  }
+
+  Future<void> _notify(Tag t, String title, String body, String speak) async {
+    try {
+      await _lostChannel.invokeMethod('notify', {
+        'id': 100 + (t.id.hashCode & 0xffff),
+        'title': title,
+        'body': body,
+        'tag': t.id,
+        'mode': alertMode,
+        'speak': speak,
+      });
+    } catch (_) {}
+  }
+
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
     final raw = p.getString('tags2');
@@ -302,6 +464,7 @@ class TrackerModel extends ChangeNotifier {
       tags.addAll((jsonDecode(raw) as List).map((e) => Tag.fromJson(e)));
     }
     helpNetwork = p.getBool('helpNetwork') ?? true;
+    alertMode = p.getString('alertMode') ?? 'voice';
     final rawS = p.getString('sightings1');
     if (rawS != null) {
       try {
@@ -406,6 +569,23 @@ class TrackerModel extends ChangeNotifier {
       final got = await ServerApi.fromConfig().find(hashes);
       netSightings[t.id] = [for (final r in got.reversed) r.toSighting()];
       netError = null;
+      // ของที่แจ้งหาย: มีมือถือคนอื่นได้ยินหลังจากกดแจ้งหาย → ปักหมุด + แจ้งเตือน
+      final lostAt = t.lostSince;
+      if (lostAt != null && got.isNotEmpty) {
+        final r = got.first; // ใหม่สุด
+        final old = t.foundAt;
+        if (r.at.isAfter(lostAt) && (old == null || r.at.isAfter(old))) {
+          _setFound(t, r.lat, r.lon, r.at, 'net');
+          final key = 'net:${t.id}';
+          final last = _lostNotified[key];
+          if (last == null || DateTime.now().difference(last).inMinutes >= 10) {
+            _lostNotified[key] = DateTime.now();
+            _notify(t, 'มีคนช่วยเจอของของคุณ 📡',
+                '${t.icon} ${t.name}ของคุณอยู่ในบริเวณที่ปักหมุดไว้ (เมื่อ ${agoText(r.at)}) แตะเพื่อดูแผนที่',
+                'มีคนช่วยเจอ${t.name}ของคุณ ดูหมุดในแผนที่ได้เลย');
+          }
+        }
+      }
       // รายงานใหม่สุดที่มีความดัน (ไม่เกิน 20 นาที) → เช็กว่าตรงนั้นเป็นตึกไหม
       NetReport? ref;
       for (final r in got) {
@@ -445,6 +625,9 @@ class TrackerModel extends ChangeNotifier {
     _sub ??= FlutterBluePlus.onScanResults.listen(_onResults);
     _flushTimer ??= Timer.periodic(const Duration(seconds: 30), (_) => _reporter?.flush());
     await FlutterBluePlus.startScan(
+      // ตัวกรอง: Android สแกนต่อได้ตอนปิดจอ (ไม่มีตัวกรอง = หยุดสแกนเมื่อปิดจอ)
+      withMsd: [MsdFilter(kCompanyId)],
+      withServiceData: [ServiceDataFilter(Guid(kSvcData16))],
       continuousUpdates: true,
       androidScanMode: AndroidScanMode.lowLatency,
     );
@@ -482,6 +665,7 @@ class TrackerModel extends ChangeNotifier {
           s.at = DateTime.now();
         }
         _recordSighting(t, seen[t.id]!);
+        if (t.isLost) _onLostSeen(t, seen[t.id]!);
         changed = true;
         // Operator ที่เพิ่งได้รับเชิญยังไม่มีกุญแจติดตาม: ขอจากชิปอัตโนมัติ
         if (t.isAdmin && t.trackKeyHex.isEmpty && !_syncing.contains(t.id)) {
@@ -698,6 +882,42 @@ Future<void> showQr(BuildContext context, String title, String data, String warn
       ),
     );
 
+// ---------- เลือกแบบแจ้งเตือนตอนเจอของที่หาย ----------
+const kAlertModes = [
+  ('voice', '🗣️ ตรื้ด + เสียงพูด', 'ตรื้ด แล้วพูดว่า "พบ(ชื่อของ)ของคุณอยู่ในบริเวณนี้"'),
+  ('sound', '🔔 เสียงแจ้งเตือน', 'ใช้เสียงแจ้งเตือนปกติของมือถือ'),
+  ('vibrate', '📳 สั่นอย่างเดียว', 'ไม่มีเสียง เหมาะกับในห้องเรียน'),
+  ('beep', '🎵 ตี๊ดๆ', 'เสียงตี๊ดๆ 6 ครั้ง ได้ยินชัด'),
+  ('silent', '🔕 ขึ้นข้อความอย่างเดียว', 'ไม่มีเสียง ไม่สั่น'),
+];
+
+String alertModeName(String m) => kAlertModes.firstWhere((e) => e.$1 == m, orElse: () => kAlertModes.first).$2;
+
+Future<void> showAlertModeDialog(BuildContext context) => showDialog(
+      context: context,
+      builder: (c) => ListenableBuilder(
+        listenable: model,
+        builder: (c, _) => AlertDialog(
+          title: const Text('แจ้งเตือนตอนเจอของที่หาย'),
+          content: Column(mainAxisSize: MainAxisSize.min, children: [
+            for (final (id, name, desc) in kAlertModes)
+              RadioListTile<String>(
+                value: id,
+                groupValue: model.alertMode,
+                onChanged: (v) => model.setAlertMode(v!),
+                title: Text(name),
+                subtitle: Text(desc),
+                contentPadding: EdgeInsets.zero,
+              ),
+          ]),
+          actions: [
+            TextButton(onPressed: model.testAlert, child: const Text('ลองฟัง')),
+            FilledButton(onPressed: () => Navigator.pop(c), child: const Text('เสร็จ')),
+          ],
+        ),
+      ),
+    );
+
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
   @override
@@ -711,8 +931,31 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     // ขอสิทธิ์ Bluetooth ก่อน แล้วค่อยขอตำแหน่ง (Android ถามได้ทีละเรื่อง)
-    model.load().then((_) => model.startScan().whenComplete(model.startLocation));
+    model.addListener(_maybeOpenTag);
+    model.load().then((_) {
+      model.takeOpenTag(); // เปิดแอปจากการแจ้งเตือน "เจอของที่หาย"
+      model.syncLostWatch();
+      return model.startScan().whenComplete(model.startLocation);
+    });
     if (kBuild > 0) _checkUpdate(silent: true); // แอปจาก GitHub: เช็กอัปเดตตอนเปิด
+  }
+
+  @override
+  void dispose() {
+    model.removeListener(_maybeOpenTag);
+    super.dispose();
+  }
+
+  /// แตะการแจ้งเตือน → เปิดแผนที่ของชิ้นนั้น (เห็นหมุดจุดที่เจอ)
+  void _maybeOpenTag() {
+    final id = model.openTagRequest;
+    if (id == null || !mounted) return;
+    model.openTagRequest = null;
+    final i = model.tags.indexWhere((t) => t.id == id);
+    if (i < 0) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) Navigator.push(context, MaterialPageRoute(builder: (_) => MapPage(tag: model.tags[i])));
+    });
   }
 
   Future<void> _checkUpdate({bool silent = false}) async {
@@ -753,7 +996,12 @@ class _HomePageState extends State<HomePage> {
     final d = _dist(t);
     final kind = d == null ? Near.lost : (d < 5 ? Near.near : Near.mid);
     final bars = d == null ? 0 : (d < 3 ? 3 : (d < 12 ? 2 : 1));
-    final chip = d == null ? 'หลุดสัญญาณ' : (kind == Near.near ? '${fmtDist(d)} 💚' : fmtDist(d));
+    var chip = d == null ? 'หลุดสัญญาณ' : (kind == Near.near ? '${fmtDist(d)} 💚' : fmtDist(d));
+    var chipKind = kind;
+    if (t.isLost) {
+      chip = d == null ? '🆘 กำลังตามหา' : '🎉 เจอแล้ว ${fmtDist(d)}';
+      chipKind = d == null ? Near.lost : Near.near;
+    }
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
       child: InkWell(
@@ -774,7 +1022,7 @@ class _HomePageState extends State<HomePage> {
                 SignalBars(bars),
               ]),
             ),
-            DistChip(chip, kind),
+            DistChip(chip, chipKind),
           ]),
         ),
       ),
@@ -798,22 +1046,26 @@ class _HomePageState extends State<HomePage> {
               kBuild > 0 ? 'อัปเดตแอป (ตอนนี้ build $kBuild)' : 'อัปเดตแอป',
               () => _update != null ? runAppUpdate(context, _update!) : _checkUpdate(),
             ),
-            if (networkConfigured)
-              Container(
-                margin: const EdgeInsets.only(left: 6),
-                decoration: BoxDecoration(color: Colors.white54, borderRadius: BorderRadius.circular(14)),
-                child: PopupMenuButton<String>(
-                  icon: const Icon(Icons.more_horiz, color: kInk),
-                  onSelected: (_) => model.setHelpNetwork(!model.helpNetwork),
-                  itemBuilder: (_) => [
+            Container(
+              margin: const EdgeInsets.only(left: 6),
+              decoration: BoxDecoration(color: Colors.white54, borderRadius: BorderRadius.circular(14)),
+              child: PopupMenuButton<String>(
+                icon: const Icon(Icons.more_horiz, color: kInk),
+                onSelected: (v) {
+                  if (v == 'help') model.setHelpNetwork(!model.helpNetwork);
+                  if (v == 'alert') showAlertModeDialog(context);
+                },
+                itemBuilder: (_) => [
+                  PopupMenuItem(value: 'alert', child: Text('แจ้งเตือนเจอของ: ${alertModeName(model.alertMode)}')),
+                  if (networkConfigured)
                     CheckedPopupMenuItem(
                       value: 'help',
                       checked: model.helpNetwork,
                       child: const Text('ช่วยหาสติ๊กเกอร์ของคนอื่น'),
                     ),
-                  ],
-                ),
+                ],
               ),
+            ),
           ]),
           const Text('สวัสดี! วันนี้ของอยู่ครบไหมนะ ✨', style: TextStyle(fontSize: 14, color: Color(0xFF6D5F9A))),
           const SizedBox(height: 12),
@@ -1092,6 +1344,24 @@ class _TagPageState extends State<TagPage> {
     await model.save();
   }
 
+  Future<void> _markLost() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text('แจ้ง${t.name}หาย?'),
+        content: const Text('แอปจะตามหาอยู่เบื้องหลังแม้ปิดจอ เมื่อเดินเข้าระยะจะแจ้งเตือนและปักหมุดจุดที่เจอบนแผนที่\n\n'
+            'อย่าปัดปิดแอปทิ้งจากหน้าแอปล่าสุด และกดอนุญาตการแจ้งเตือนเมื่อถูกถาม'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('ยกเลิก')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('แจ้งหาย')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await model.setLost(t, true);
+    if (mounted) toast(context, 'เปิดโหมดของหายแล้ว 🆘');
+  }
+
   String _cuteHint(double? d, String trend) {
     if (d == null) return 'ยังไม่ได้ยินสัญญาณ ลองเดินไปรอบ ๆ นะ 🔍';
     if (d < 2) return 'ใกล้มากแล้ว! มองรอบ ๆ ตัวเลย 👀';
@@ -1125,6 +1395,35 @@ class _TagPageState extends State<TagPage> {
             final off = _busy;
             final last = model.sightings[t.id];
             return ListView(padding: const EdgeInsets.fromLTRB(20, 20, 20, 32), children: [
+              if (t.isLost)
+                Card(
+                  color: const Color(0xFFFFE0E6),
+                  margin: const EdgeInsets.only(bottom: 16),
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text('🆘 โหมดของหาย · ตั้งแต่ ${clockText(t.lostSince!)}',
+                          style: const TextStyle(fontWeight: FontWeight.w700, color: Color(0xFFC0476A))),
+                      const SizedBox(height: 4),
+                      Text(
+                          t.foundAt == null
+                              ? 'ยังไม่เจอ แอปตามหาอยู่เบื้องหลัง เดินผ่านเมื่อไหร่จะแจ้งเตือนทันที'
+                              : '📌 เจอล่าสุด ${clockText(t.foundAt!)} ${t.foundBy == 'net' ? '(มีคนในเครือข่ายช่วยเจอ)' : '(มือถือคุณเจอเอง)'} ดูหมุดได้ในแผนที่',
+                          style: const TextStyle(color: kInk)),
+                      TextButton.icon(
+                        onPressed: () => showAlertModeDialog(context),
+                        icon: const Icon(Icons.notifications_active_outlined, size: 18),
+                        label: Text('แจ้งเตือนแบบ: ${alertModeName(model.alertMode)}'),
+                        style: TextButton.styleFrom(padding: EdgeInsets.zero, visualDensity: VisualDensity.compact),
+                      ),
+                      if (model.lostProblem != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text(model.lostProblem!, style: const TextStyle(fontSize: 12, color: kInkSoft)),
+                        ),
+                    ]),
+                  ),
+                ),
               Center(child: RingBadge(t.icon, active: d != null)),
               const SizedBox(height: 10),
               Text(d == null ? '—' : fmtDist(d),
@@ -1145,6 +1444,10 @@ class _TagPageState extends State<TagPage> {
                 crossAxisSpacing: 12,
                 childAspectRatio: 1.3,
                 children: [
+                  t.isLost
+                      ? PastelButton('✅', 'เจอแล้ว\nปิดโหมดของหาย',
+                          color: const Color(0xFFDFF6EA), onTap: () => model.setLost(t, false))
+                      : PastelButton('🆘', 'แจ้งของหาย', color: const Color(0xFFFFE0E6), onTap: _markLost),
                   if (t.isAdmin)
                     PastelButton('🔔', 'ส่งเสียง + กะพริบ',
                         color: const Color(0xFFFFE3EF),

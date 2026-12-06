@@ -140,7 +140,8 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
 
     final areaPoint = area == null ? null : LatLng(area.lat, area.lon);
     final phonePoint = phone == null ? null : LatLng(phone.lat, phone.lon);
-    final start = areaPoint ?? phonePoint;
+    final foundPoint = t.foundAt == null ? null : LatLng(t.foundLat!, t.foundLon!);
+    final start = (t.isLost ? foundPoint : null) ?? areaPoint ?? foundPoint ?? phonePoint;
     // ข้อมูลมาทีหลังตอนแผนที่เปิดอยู่: เลื่อนไปหาครั้งเดียว ไม่แย่งตอนผู้ใช้กำลังเลื่อนแผนที่เอง
     if (_ready && !_centered && start != null) {
       _centered = true;
@@ -201,6 +202,26 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
               ]),
             ),
           MarkerLayer(markers: [
+            if (foundPoint != null)
+              Marker(
+                point: foundPoint,
+                width: 150,
+                height: 76,
+                alignment: Alignment.topCenter,
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFF7FAE),
+                      borderRadius: BorderRadius.circular(10),
+                      boxShadow: const [BoxShadow(blurRadius: 4, color: Colors.black26)],
+                    ),
+                    child: Text('${t.icon} เจอที่นี่ ${clockText(t.foundAt!)}',
+                        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 12)),
+                  ),
+                  const Text('📌', style: TextStyle(fontSize: 32)),
+                ]),
+              ),
             if (areaPoint != null)
               Marker(
                 point: areaPoint,
@@ -253,6 +274,19 @@ class _MapPageState extends State<MapPage> with SingleTickerProviderStateMixin {
                 const SizedBox(width: 10),
                 _stat(context, 'วงค้นหา', area != null ? fmtDist(area.radius) : '—'),
               ]),
+              if (t.isLost)
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(top: 8),
+                  padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 10),
+                  decoration: BoxDecoration(color: const Color(0xFFFFE0E6), borderRadius: BorderRadius.circular(14)),
+                  child: Text(
+                      t.foundAt == null
+                          ? '🆘 กำลังตามหา · ยังไม่เจอ'
+                          : '📌 เจอล่าสุด ${clockText(t.foundAt!)} ${t.foundBy == 'net' ? '(เครือข่ายช่วยเจอ)' : '(มือถือคุณเจอ)'}',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Color(0xFFC0476A), fontWeight: FontWeight.w700, fontSize: 14)),
+                ),
               if (_floorLine() case final floor?)
                 Container(
                   width: double.infinity,
